@@ -133,7 +133,7 @@ function charge(count: number): void {
  * — or a lazy transform such as `map`, for its callback — calls when compiling,
  * so a node inside a loop body is charged on every iteration.
  */
-export function meterNode(node: MathNode): void {
+export function meterNode(node: MathNode, inspect?: (value: unknown) => void): void {
   type CompiledNode = (...args: unknown[]) => unknown;
   const target = node as unknown as {
     _compile(math: unknown, argNames: unknown): CompiledNode;
@@ -144,6 +144,7 @@ export function meterNode(node: MathNode): void {
     return (...args: unknown[]) => {
       const value = evaluate(...args);
       charge(sizeOf(value));
+      inspect?.(value);
       return value;
     };
   };
@@ -361,10 +362,50 @@ function countRangeSteps(add: Impl): Impl {
 type Dependencies = Record<string, unknown>;
 
 /**
+ * A rounded quotient can erase an integer remainder even when both operands are
+ * exact doubles. Native remainder avoids the quotient, but follows the dividend's
+ * sign. Keep math.js's tolerance for ordinary decimal inputs such as 1 mod 0.1.
+ */
+function numberMod(original: (x: number, y: number) => number) {
+  return (x: number, y: number) => {
+    if (y === 0) return x;
+    if (
+      !Number.isFinite(y) ||
+      !Number.isInteger(x) ||
+      (Number.isSafeInteger(x) && !Number.isInteger(y))
+    ) {
+      return original(x, y);
+    }
+    const remainder = x % y;
+    if (remainder === 0) return 0;
+    return Math.sign(remainder) === Math.sign(y) ? remainder : remainder + y;
+  };
+}
+
+/**
+ * Matrix signatures capture the original dispatcher with typed.referToSelf.
+ * Correct the name and scalar signature when that dispatcher is built, before
+ * the broadcast wrappers copy its signatures.
+ */
+function dispatchDependencies(deps: Dependencies): Dependencies {
+  const typed = deps.typed as Impl;
+  const build = (fn: string, signatures: Record<string, Impl>, ...rest: unknown[]) => {
+    if (fn === 'mod') {
+      const mod = signatures['number, number'] as (x: number, y: number) => number;
+      return typed(fn, { ...signatures, 'number, number': numberMod(mod) }, ...rest);
+    }
+    return typed(fn === 'name' ? 'erf' : fn, signatures, ...rest);
+  };
+  return { ...deps, typed: Object.assign(build, typed) };
+}
+
+/**
  * Factory dependencies replaced for a guarded function's own math.js factory and
  * its transform's: range steps with a counting `add`.
  */
 const GUARDED_DEPENDENCIES: Record<string, (deps: Dependencies) => Dependencies> = {
+  mod: dispatchDependencies,
+  erf: dispatchDependencies,
   range: (deps) => ({ ...deps, add: countRangeSteps(deps.add as Impl) }),
 };
 
@@ -847,8 +888,11 @@ function guardLazyTransform(
   operandCount: (args: unknown[]) => number,
 ): RawArgsFn {
   const guarded: RawArgsFn = (args, math, scope) => {
+    if (name !== 'map' && args.length !== 2) {
+      throw new TypeError(`${name} requires exactly two operands, received ${args.length}.`);
+    }
     const count = operandCount(args);
-    if (count < 2 || args.length < count) return original(args, math, scope);
+    if (count < 2) return original(args, math, scope);
     const values: unknown[] = [];
     const shims = args.slice(0, count).map(
       (operand, i): RawNode => ({
@@ -956,6 +1000,8 @@ export function installSizeGuards(
   };
 
   const selectAll = () => true;
+  // math.js registers erf as typed('name', …), so even errors inside arrays lose its name.
+  functionFactories.push(wrappedFactory(factoryFor('erf'), (fn) => fn));
   for (const [name, guard] of Object.entries(SIZE_GUARDS)) {
     addGuard(name, guard, name === 'multiply' ? selectCollections : selectAll);
   }

@@ -24,6 +24,8 @@ import {
   type Complex,
   type FactoryFunctionMap,
   type Fraction,
+  isBigNumber,
+  isComplex,
   isFraction,
   isMatrix,
   type MathArray,
@@ -405,16 +407,17 @@ export function installFractionExact(
     return whole(binomialBig('composition', total - 1n, parts - 1n));
   };
 
-  const multinomialOriginal = (namespace.multinomial as TypedFunction).signatures.Array as Impl;
+  const multinomialOriginal = namespace.multinomial as TypedFunction;
   const multinomial = (a: MathArray | Matrix) => {
-    const values = ((isMatrix(a) ? a.valueOf() : a) as unknown[]).flat(Number.POSITIVE_INFINITY);
+    const values = groupSizes(a);
     // An empty or mixed collection keeps math.js's own result.
     if (values.length === 0 || !values.every(isFraction)) {
-      return (multinomialOriginal as (a: MathArray | Matrix) => unknown)(a);
+      return multinomialOriginal(values);
     }
     const parts = (values as Fraction[]).map((value) => {
       const part = naturalOf(value);
-      if (!part) throw new TypeError('Positive integer value expected in function multinomial');
+      if (part === undefined)
+        throw new TypeError('Nonnegative integer value expected in function multinomial');
       return part;
     });
     // multinomial(a) = ∏ C(a₁ + … + aⱼ, aⱼ) over the parts in descending order, so
@@ -514,7 +517,11 @@ export function installFractionExact(
       combinations: extend('combinations', { 'Fraction,Fraction': combinations }),
       catalan: extend('catalan', { Fraction: catalan }),
       composition: extend('composition', { 'Fraction,Fraction': composition }),
-      multinomial: extend('multinomial', { Array: multinomial, Matrix: multinomial }),
+      multinomial: extend('multinomial', {
+        Array: multinomial,
+        Matrix: multinomial,
+        '...number|BigNumber|bigint|Fraction': multinomial,
+      }),
       sqrt: extend('sqrt', { Fraction: sqrt }),
       cbrt: extend('cbrt', { Fraction: cbrt }),
       nthRoot: rebuiltNthRoot(math, {
@@ -531,6 +538,342 @@ export function installFractionExact(
 
   installExactSqrtm(math, mathImport, extend);
   installExactComplex(math, mathImport, extend);
+}
+
+/** Preserve multidimensional group lists from math.js 15.2. Sparse zero groups contribute no factors. */
+function groupSizes(a: MathArray | Matrix): unknown[] {
+  if (!isMatrix(a)) return (a as unknown[]).flat(Infinity);
+  const values: unknown[] = [];
+  a.forEach((value) => {
+    values.push(value);
+  }, true);
+  return values;
+}
+
+/** Keep matrix arguments working in non-Fraction modes after math.js 15.3 restricted multinomial to vectors. */
+export function installMatrixMultinomial(
+  math: MathJsInstance,
+  mathImport: MathJsInstance['import'],
+): void {
+  const original = (math as unknown as Record<string, TypedFunction>).multinomial as TypedFunction;
+  const fromGroups = (a: MathArray | Matrix) => original(groupSizes(a));
+  mathImport(
+    {
+      multinomial: (math.typed as unknown as Typed)('multinomial', {
+        ...original.signatures,
+        Array: fromGroups,
+        Matrix: fromGroups,
+      }),
+    },
+    { override: true },
+  );
+}
+
+function inexactComplex(): never {
+  throw new FractionResultError(
+    'fraction_unsupported',
+    'A complex component or magnitude lost precision.',
+  );
+}
+
+/** Complex intermediates proved exact by cross multiplication, e.g. i / 2. */
+const verifiedParts = new WeakSet<Complex>();
+
+/** Non-integer parts are only allowed between operations that verified them. */
+export function isVerifiedComplex(z: Complex): boolean {
+  return (Number.isSafeInteger(z.re) && Number.isSafeInteger(z.im)) || verifiedParts.has(z);
+}
+
+/** Smallest binary scale that makes each component integral, including subnormals. */
+function binaryScale(...parts: number[]): bigint {
+  let scale = 1n;
+  for (let value of parts) {
+    if (!(Math.abs(value) <= Number.MAX_SAFE_INTEGER)) inexactComplex();
+    let denominator = 1n;
+    while (!Number.isInteger(value)) {
+      value *= 2;
+      denominator *= 2n;
+    }
+    if (denominator > scale) scale = denominator;
+  }
+  return scale;
+}
+
+/** Exact numerator of a binary float whose denominator divides scale. */
+function scaled(value: number, scale: bigint): bigint {
+  if (Number.isInteger(value)) return BigInt(value) * scale;
+  while (!Number.isInteger(value)) {
+    value *= 2;
+    scale /= 2n;
+  }
+  return BigInt(value) * scale;
+}
+
+/** Compare by cross multiplication, including when the nearest float looks integral. */
+function checkedPart(n: bigint, d: bigint): number {
+  if (!d) throw new FractionResultError('undefined_result', 'Complex division by zero.');
+  const value = Number(n) / Number(d);
+  const scale = binaryScale(value);
+  if (scaled(value, scale) * d !== n * scale) inexactComplex();
+  return value;
+}
+
+/** A nearby perfect square can fool even a correctly rounded hypot. */
+export function complexMagnitude(z: Complex): number {
+  const scale = binaryScale(z.re, z.im);
+  const root = exactIntegerRoot(scaled(z.re, scale) ** 2n + scaled(z.im, scale) ** 2n, 2n);
+  if (root === undefined) inexactComplex();
+  return checkedPart(root, scale);
+}
+
+/** Install before math.js builds matrix arithmetic around its scalar functions. */
+export function installComplexArithmetic(
+  math: MathJsInstance,
+  mathImport: MathJsInstance['import'],
+): void {
+  const namespace = math as unknown as Record<string, TypedFunction>;
+  const ComplexType = (math as unknown as { Complex: ComplexClass }).Complex;
+  const typed = math.typed as unknown as Typed & {
+    addConversion(
+      conversion: { from: string; to: string; convert: Impl },
+      options: { override: true },
+    ): void;
+  };
+  const extend = (name: string, signatures: Record<string, Impl>) =>
+    typed(name, { ...(namespace[name] as TypedFunction).signatures, ...signatures });
+  const part = (x: unknown): number => {
+    if (isFraction(x)) return checkedPart(x.s * x.n, x.d);
+    if (isBigNumber(x)) {
+      const value = x.toNumber();
+      const scale = binaryScale(value);
+      // Decimal's comparison accepts a string without rounding to configured precision.
+      const places = BigInt(bitLength(scale) - 1);
+      if (!x.eq(`${scaled(value, scale) * 5n ** places}e-${places}`)) inexactComplex();
+      return value;
+    }
+    if (typeof x !== 'number' || !Number.isSafeInteger(x)) inexactComplex();
+    return x;
+  };
+  const verified = (re: number, im: number) => {
+    const z = new ComplexType(re, im);
+    if (!Number.isInteger(re) || !Number.isInteger(im)) verifiedParts.add(z);
+    return z;
+  };
+  const cartesian = (re: unknown, im: unknown = 0) => verified(part(re), part(im));
+  for (const from of ['Fraction', 'BigNumber']) {
+    typed.addConversion(
+      { from, to: 'Complex', convert: (x: unknown) => cartesian(x) },
+      { override: true },
+    );
+  }
+  const complex = namespace.complex as TypedFunction;
+  const parse = (s: string) => {
+    /**
+     * Let complex.js validate its own syntax (including i3, 3i and repeated
+     * signs) with one digit per run. Only the exact pass needs the magnitudes.
+     */
+    const input = s.replaceAll('_', '');
+    complex(input.replace(/\d+/g, '1'));
+    let re = 0;
+    let im = 0;
+    let sign = 1;
+    for (const [token] of input.matchAll(/[+-]|i?(?:\d+(?:\.\d*)?(?:e[+-]?\d+)?|\.\d+)i?|i/gi)) {
+      if (token === '-') {
+        sign = -sign;
+        continue;
+      }
+      if (token === '+') continue;
+      const digits = token.replace(/i/i, '');
+      const value = sign * (digits ? part(math.bignumber(digits)) : 1);
+      const imaginary = digits !== token;
+      const previous = imaginary ? im : re;
+      const scale = binaryScale(previous, value);
+      const sum = checkedPart(scaled(previous, scale) + scaled(value, scale), scale);
+      if (imaginary) im = sum;
+      else re = sum;
+      sign = 1;
+    }
+    return verified(re, im);
+  };
+  typed.addConversion(
+    {
+      from: 'string',
+      to: 'Complex',
+      convert: (input: string) => {
+        try {
+          return parse(input);
+        } catch (cause) {
+          if (!(cause instanceof SyntaxError)) throw cause;
+          throw new TypeError(`Cannot convert "${input}" to Complex`, { cause });
+        }
+      },
+    },
+    { override: true },
+  );
+  const arithmetic =
+    (op: 'add' | 'subtract' | 'multiply' | 'divide') => (x: Complex, y: Complex) => {
+      const scale = binaryScale(x.re, x.im, y.re, y.im);
+      const a = scaled(x.re, scale);
+      const b = scaled(x.im, scale);
+      const c = scaled(y.re, scale);
+      const d = scaled(y.im, scale);
+      const pair = (re: bigint, im: bigint, den: bigint) =>
+        verified(checkedPart(re, den), checkedPart(im, den));
+      switch (op) {
+        case 'add':
+          return pair(a + c, b + d, scale);
+        case 'subtract':
+          return pair(a - c, b - d, scale);
+        case 'multiply':
+          return pair(a * c - b * d, a * d + b * c, scale * scale);
+        case 'divide':
+          return pair(a * c + b * d, b * c - a * d, c * c + d * d);
+      }
+    };
+  const multiply = arithmetic('multiply');
+  const norm = namespace.norm as TypedFunction;
+  let realNorm: TypedFunction | undefined;
+  const collectionNorm = (input: MathArray | Matrix, order?: unknown) => {
+    const matrix = isMatrix(input) ? input : math.matrix(input);
+    let complexEntry = false;
+    matrix.forEach((entry) => {
+      if (isComplex(entry)) complexEntry = true;
+    }, true);
+    if (!complexEntry) {
+      // Bind the real norm after the exact Fraction pow and sqrt signatures are installed.
+      const createNorm = (all as FactoryFunctionMap).createNorm as unknown as MathFactory;
+      realNorm ??= createNorm(
+        Object.fromEntries(createNorm.dependencies.map((name) => [name, namespace[name]])),
+      );
+      return order === undefined ? realNorm(input) : realNorm(input, order);
+    }
+    const result = order === undefined ? norm(input) : norm(input, order);
+
+    /**
+     * math.js captures its own abs and pow inside norm. Verify the combined
+     * sum of squares for Euclidean and Frobenius norms: [1+i,1+i] has
+     * length 2 even though neither entry has a rational magnitude.
+     */
+    const euclidean = matrix.size().length === 1 && (order === undefined || order === 2);
+    if (euclidean || order === 'fro') {
+      const FractionType = (math as unknown as { Fraction: FractionClass }).Fraction;
+      let sum = new FractionType(0n);
+      matrix.forEach((entry) => {
+        if (isFraction(entry)) {
+          sum = sum.add(entry.mul(entry));
+          return;
+        }
+        const [re, im] = isComplex(entry) ? [entry.re, entry.im] : [part(entry), 0];
+        const scale = binaryScale(re, im);
+        sum = sum.add(
+          new FractionType(scaled(re, scale) ** 2n + scaled(im, scale) ** 2n, scale ** 2n),
+        );
+      }, true);
+      const n = exactIntegerRoot(sum.n, 2n);
+      const d = exactIntegerRoot(sum.d, 2n);
+      if (n === undefined || d === undefined) inexactComplex();
+      return isFraction(result) ? new FractionType(n, d) : checkedPart(n, d);
+    }
+    if (order === undefined || order === 2) {
+      verifySpectralNorm(matrix, typeof result === 'number' ? result : part(result), part);
+    } else {
+      matrix.forEach((entry) => {
+        if (isComplex(entry)) complexMagnitude(entry);
+      }, true);
+    }
+    return result;
+  };
+  const normSignatures: Record<string, Impl> = { Complex: complexMagnitude };
+  for (const signature of Object.keys(norm.signatures)) {
+    if (COLLECTION_PARAM.test(signature)) normSignatures[signature] = collectionNorm;
+  }
+  /** The cubic formula uses irrational complex intermediates even for integer roots.
+   * Keep its internal arithmetic private and inspect the roots it exposes. */
+  const polynomialRoot = math.polynomialRoot;
+  mathImport(
+    {
+      addScalar: extend('addScalar', { 'Complex,Complex': arithmetic('add') }),
+      subtractScalar: extend('subtractScalar', { 'Complex,Complex': arithmetic('subtract') }),
+      multiplyScalar: extend('multiplyScalar', { 'Complex,Complex': multiply }),
+      divideScalar: extend('divideScalar', { 'Complex,Complex': arithmetic('divide') }),
+      square: extend('square', { Complex: (z: Complex) => multiply(z, z) }),
+      cube: extend('cube', { Complex: (z: Complex) => multiply(multiply(z, z), z) }),
+      abs: extend('abs', { Complex: complexMagnitude }),
+      norm: extend('norm', normSignatures),
+      arg: extend('arg', {
+        Complex: (z: Complex) => (z.im === 0 && z.re >= 0 ? 0 : inexactComplex()),
+      }),
+      complex: extend('complex', {
+        number: cartesian,
+        Fraction: cartesian,
+        'number,number': cartesian,
+        'BigNumber,BigNumber': cartesian,
+        'Fraction,Fraction': cartesian,
+        string: parse,
+        Object: (x: Record<string, unknown>) => {
+          if ('re' in x && 'im' in x) return cartesian(x.re, x.im);
+          const z = complex(x) as Complex;
+          if (z.im !== 0 || part(x.phi ?? x.arg) !== 0) inexactComplex();
+          return cartesian(x.r ?? x.abs);
+        },
+      }),
+    },
+    { override: true },
+  );
+  mathImport({ polynomialRoot }, { override: true });
+  // Capturing polynomialRoot also resolves divide with the original divideScalar.
+  // Size guards rebuild add, subtract and multiply. Rebind division here too.
+  mathImport((all as FactoryFunctionMap).createDivide as unknown as MathFactory, {
+    override: true,
+  });
+}
+
+/**
+ * Verify a candidate largest singular value without accepting a rounded
+ * eigenvalue. Scale the entries and candidate into Gaussian integers.
+ * For a 2×2 matrix, A* A has trace Σ|aᵢⱼ|² and determinant |det A|².
+ */
+function verifySpectralNorm(matrix: Matrix, value: number, part: (x: unknown) => number): void {
+  let scale = binaryScale(value);
+  const pair = (entry: unknown): [number, number] =>
+    isComplex(entry) ? [entry.re, entry.im] : [part(entry), 0];
+  matrix.forEach((entry) => {
+    const denominator = binaryScale(...pair(entry));
+    if (denominator > scale) scale = denominator;
+  }, true);
+  const lambda = scaled(value, scale) ** 2n;
+  let trace = 0n;
+  let maximum = 0n;
+  const rows = new Set<number>();
+  const columns = new Set<number>();
+  let permutedDiagonal = true;
+  matrix.forEach((entry, index) => {
+    const [row, col] = index as [number, number];
+    const [re, im] = pair(entry);
+    const square = scaled(re, scale) ** 2n + scaled(im, scale) ** 2n;
+    if (square === 0n) return;
+    if (rows.has(row) || columns.has(col)) permutedDiagonal = false;
+    rows.add(row);
+    columns.add(col);
+    if (square > maximum) maximum = square;
+    trace += square;
+  }, true);
+  if (permutedDiagonal) {
+    if (lambda !== maximum) inexactComplex();
+    return;
+  }
+  if (matrix.size()[0] !== 2) inexactComplex();
+  const at = (row: number, col: number): Gaussian => {
+    const [re, im] = pair(matrix.get([row, col]));
+    return [scaled(re, scale), scaled(im, scale)];
+  };
+  const [a, b] = at(0, 0);
+  const [c, d] = at(0, 1);
+  const [e, f] = at(1, 0);
+  const [g, h] = at(1, 1);
+  const re = a * g - b * h - c * e + d * f;
+  const im = a * h + b * g - c * f - d * e;
+  if (2n * lambda < trace || lambda * (trace - lambda) !== re ** 2n + im ** 2n) inexactComplex();
 }
 
 /** A math.js factory, with the dependency names it is called with. */
@@ -621,12 +964,8 @@ type ComplexClass = new (re: number, im: number) => ComplexValue;
  * and roots in floating point, whose parts can land on integers that read as exact:
  * `(2+0i)^(1/10^30)` comes out as exactly 1, `sqrt(9007199136250226 + 0i)` as
  * 94906265, and `(-60-6i)^9` as -6575858790128649 - 8236061563332085i, wrong in its
- * last digits. Each result here is settled one of three ways: the power or root of
- * a Gaussian integer, computed in BigInt, when it is a Gaussian integer itself;
- * otherwise math.js's float when a part is visibly not an integer, which the result
- * scan reports and an algorithm such as `polynomialRoot` can still work through; and
- * `fraction_unsupported` when the float reads as exact but cannot be checked as such.
- * A zero base and a non-real exponent keep math.js's result.
+ * last digits. Reject unverifiable roots and powers here, before a subsequent
+ * operation can turn them into plausible integers. Zero keeps math.js's result.
  */
 function installExactComplex(
   math: MathJsInstance,
@@ -636,7 +975,7 @@ function installExactComplex(
   const namespace = math as unknown as Record<string, TypedFunction>;
   const ComplexType = (namespace as unknown as { Complex: ComplexClass }).Complex;
   const isZero = (z: Complex) => z.re === 0 && z.im === 0;
-  /** `exact` when known, else math.js's float `approximation` unless it reads as exact. */
+  /** Keep nonfinite failures distinct from unsupported finite approximations. */
   const settle = (call: () => string, approximation: Complex, exact: Gaussian | undefined) => {
     if (exact) return new ComplexType(Number(exact[0]), Number(exact[1]));
     if (gaussianOf(approximation)) {
@@ -645,7 +984,10 @@ function installExactComplex(
         `${call()} has no exact value its 64-bit float result can stand for.`,
       );
     }
-    return approximation;
+    if (!Number.isFinite(approximation.re) || !Number.isFinite(approximation.im)) {
+      throw new FractionResultError('undefined_result', 'Complex power or root overflow.');
+    }
+    return inexactComplex();
   };
   /** Every root math.js found, each settled against `z`. */
   const settleRoots = (call: () => string, z: Complex, roots: MathArray | Matrix) => {
@@ -675,7 +1017,11 @@ function installExactComplex(
   // A Complex exponent arrives as floats: only a real integer one can be checked.
   const powComplexComplex = (x: Complex, y: Complex) => {
     const approximation = complexPow(x, y);
-    if (isZero(x) || y.im !== 0) return approximation;
+    if (isZero(x)) return approximation;
+    if (y.im !== 0) {
+      if (x.re === 1 && x.im === 0) return new ComplexType(1, 0);
+      return inexactComplex();
+    }
     const exact = Number.isInteger(y.re) ? gaussianOf(x) : undefined;
     const call = () => `(${x.toString()})^(${y.toString()})`;
     return settle(call, approximation, exact && gaussianPower(exact, BigInt(y.re)));

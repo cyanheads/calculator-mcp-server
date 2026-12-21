@@ -32,8 +32,7 @@ Physical constants evaluate as units: `speedOfLight` → `299792458 m / s`, `ele
 ## Gates
 
 - **Treat an integer-looking `"number"` result as approximate.** It can be wrong with no error:
-  - `catalan(30)` → `3814986502092305`; under `"Fraction"` it is `3814986502092304/1`.
-  - `mod(2^100, 7)` → `0`; under `"Fraction"` it is `2/1`.
+  - `mod(2^100, 7)` gives `2`, but so does `mod(2^100 + 1, 7)`. The addition loses the 1 before the remainder is computed. Under `"Fraction"` the second expression gives `3/1`.
   - `2^64` → `18446744073709552000`.
 
   Rerun under `"Fraction"` before stating an exact integer.

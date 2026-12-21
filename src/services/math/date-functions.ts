@@ -1,7 +1,7 @@
 /**
  * @fileoverview Calendar-date functions for expressions — `dateDiff`, `dateAdd`,
- * `weekday`, `isoWeek`, and `daysInMonth` — over dates written as quoted ISO 8601
- * `YYYY-MM-DD` strings. Proleptic Gregorian calendar, years 0000–9999, no time
+ * `weekday`, `isoWeek`, and `daysInMonth` — over quoted year-first dates or numeric
+ * year and month. Proleptic Gregorian calendar, years 0000–9999, no time
  * zones, and no clock reads: every result depends only on the arguments.
  * Arithmetic runs on whole day counts (Howard Hinnant's `days_from_civil` /
  * `civil_from_days`), never on `Date`, which maps years 0–99 to 1900–1999 and
@@ -35,9 +35,8 @@ const UNITS = new Map<string, DateUnit>([
 const MIN_YEAR = 0;
 const MAX_YEAR = 9999;
 
-/** Exactly `YYYY-MM-DD`; only ever run on a 10-character string. */
-const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
-const ISO_DATE_LENGTH = 10;
+/** Only the month and day can omit a leading zero. */
+const YEAR_FIRST_DATE = /^(\d{4})-(\d{1,2})-(\d{1,2})$/;
 
 /** Longest string argument an error message repeats back. */
 const MAX_ECHOED_LENGTH = 32;
@@ -142,7 +141,7 @@ function describeString(value: string): string {
     : `a string of ${value.length} characters`;
 }
 
-/** Read a `YYYY-MM-DD` argument; anything else throws an error naming the fix. */
+/** Read a year-first date argument; anything else throws an error naming the fix. */
 function parseDate(fn: string, value: unknown): CivilDate {
   const usage = USAGE[fn];
   if (typeof value !== 'string') {
@@ -153,10 +152,10 @@ function parseDate(fn: string, value: unknown): CivilDate {
       `${fn}() takes a date as a quoted YYYY-MM-DD string, e.g. ${usage}; it got ${got}.`,
     );
   }
-  const match = value.length === ISO_DATE_LENGTH ? ISO_DATE.exec(value) : null;
+  const match = YEAR_FIRST_DATE.exec(value);
   if (!match) {
     throw new Error(
-      `${fn}() takes a date as a quoted YYYY-MM-DD string with a four-digit year and a two-digit month and day, e.g. ${usage}; got ${describeString(value)}.`,
+      `${fn}() takes a quoted date with a four-digit year and a one- or two-digit month and day separated by hyphens, e.g. ${usage}. It got ${describeString(value)}.`,
     );
   }
   const [year, month, day] = match.slice(1).map(Number) as [number, number, number];

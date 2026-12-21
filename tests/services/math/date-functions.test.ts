@@ -55,6 +55,23 @@ describe('date functions', () => {
     expect(evaluate(expression)).toEqual({ result, resultType });
   });
 
+  it.each([
+    ['dateDiff("2026-01-05", "2026-03-01", "days")', '55'],
+    ['dateAdd("0000-02-28", 1)', '"0000-02-29"'],
+    ['weekday("2026-01-05")', '"Monday"'],
+    ['isoWeek("2026-01-05")', '2'],
+    ['dateDiff("2026-1-5", "2026-3-1", "days")', '55'],
+    ['dateDiff("2026-01-5", "2026-3-01")', '55'],
+    ['dateAdd("0000-2-28", 1)', '"0000-02-29"'],
+    ['dateAdd("2026-2-3", 1)', '"2026-02-04"'],
+    ['dateAdd("2026-1-31", 1, "months")', '"2026-02-28"'],
+    ['weekday("2026-1-05")', '"Monday"'],
+    ['isoWeek("2026-01-5")', '2'],
+    ['map(["2026-1-5", "2026-01-6"], weekday)', '["Monday", "Tuesday"]'],
+  ])('reads year-first dates with optional month and day padding in %s', (expression, result) => {
+    expect(evaluate(expression).result).toBe(result);
+  });
+
   describe('dateDiff counts whole units', () => {
     it.each([
       ['dateDiff("2026-02-28", "2026-01-31", "months")', '-1'],
@@ -87,18 +104,21 @@ describe('date functions', () => {
       expect(evaluate(expression).result).toBe(result);
     });
 
-    it('inverts dateAdd: dateDiff(a, dateAdd(a, m, "months"), "months") = m for every day of 2023–2025, m in −25…25', () => {
-      const expected = `[${Array.from({ length: 51 }, (_, k) => k - 25).join(', ')}]`;
-      const first = Date.UTC(2023, 0, 1);
-      let days = 0;
-      for (let t = first; t < Date.UTC(2026, 0, 1); t += 86_400_000) {
-        const a = new Date(t).toISOString().slice(0, 10);
-        const expression = `map(-25:25, f(m) = dateDiff("${a}", dateAdd("${a}", m, "months"), "months"))`;
-        expect(evaluate(expression).result, a).toBe(expected);
-        days++;
-      }
-      expect(days).toBe(1096);
-    });
+    it.each([
+      [2023, 365],
+      [2024, 366],
+      [2025, 365],
+    ] as const)(
+      'inverts dateAdd for every day of %i and every month offset from −25 to 25',
+      (year, days) => {
+        const expected = `[${Array.from({ length: 51 }, (_, k) => k - 25).join(', ')}]`;
+        for (let day = 1; day <= days; day++) {
+          const a = new Date(Date.UTC(year, 0, day)).toISOString().slice(0, 10);
+          const expression = `map(-25:25, f(m) = dateDiff("${a}", dateAdd("${a}", m, "months"), "months"))`;
+          expect(evaluate(expression).result, a).toBe(expected);
+        }
+      },
+    );
   });
 
   describe('dateAdd clamps month and year steps to the end of the month', () => {
@@ -219,7 +239,13 @@ describe('date functions', () => {
         '"2026-02-30", which is not a calendar date: February 2026 has 28 days',
       ],
       ['dateDiff("2026-13-01", "2026-01-01")', 'months run 01–12'],
-      ['dateAdd("2026-2-3", 1)', 'four-digit year and a two-digit month and day'],
+      ['dateAdd("2026-002-3", 1)', 'one- or two-digit month and day'],
+      ['weekday("2026-1-005")', 'got "2026-1-005"'],
+      ['weekday("026-01-05")', 'four-digit year'],
+      ['weekday("1-05-2026")', 'got "1-05-2026"'],
+      ['weekday("2026-0-5")', 'months run 01–12'],
+      ['isoWeek("2026-1-0")', 'January 2026 has 31 days'],
+      ['dateDiff("2024-2-29", "2026-2-29")', 'February 2026 has 28 days'],
       ['weekday("10/26/2026")', 'got "10/26/2026"'],
       ['dateAdd("2026-10-24T00:00:00Z", 1)', 'got "2026-10-24T00:00:00Z"'],
       ['dateAdd("2026-10-24", 1.5)', 'takes the count as a whole number; got 1.5'],

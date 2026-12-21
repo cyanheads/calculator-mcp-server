@@ -9,11 +9,17 @@
 
 import { McpError } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { all, create, type FactoryFunctionMap } from 'mathjs';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { getServerConfig } from '@/config/server-config.js';
 import { calculateTool } from '@/mcp-server/tools/definitions/calculate.tool.js';
-import { FractionResultError, fractionFailureIn } from '@/services/math/fraction-exact.js';
+import {
+  FractionResultError,
+  fractionFailureIn,
+  installComplexArithmetic,
+} from '@/services/math/fraction-exact.js';
 import { getMathService, initMathService, MathService } from '@/services/math/math-service.js';
+import { expectLinear } from '../../helpers/expect-linear.js';
 import { markdownText } from '../../helpers/markdown.js';
 
 type NumericType = 'number' | 'BigNumber' | 'Fraction';
@@ -145,7 +151,10 @@ describe('invalid combinatorics arguments fail as in number mode', () => {
     ['catalan(1/2)', 'evaluation_failed'],
     ['composition(0, 1)', 'evaluation_failed'],
     ['composition(2, 3)', 'evaluation_failed'],
-    ['multinomial([0, 2])', 'evaluation_failed'],
+    ['multinomial([-1, 2])', 'evaluation_failed'],
+    ['multinomial(2, -1)', 'evaluation_failed'],
+    ['multinomial(1/2, 2)', 'evaluation_failed'],
+    ['multinomial()', 'evaluation_failed'],
     ['multinomial([1/2, 1])', 'evaluation_failed'],
     ['nthRoot(-16, 4)', 'evaluation_failed'],
     ['nthRoot(-8, 3/2)', 'evaluation_failed'],
@@ -429,7 +438,7 @@ describe('rational roots under Fraction', () => {
     expect(evaluate('[1+i, 2+0i] .^ 2').result).toBe('[2i, 4]');
   });
 
-  it.each(['(1+i)^(10^400)', '(1+i)^(10^20 + 0i)'])(
+  it.each(['(1+i)^(10^400)', '(1+i)^(10^20)'])(
     '%s, a Gaussian integer power far past the safe range, fails without multiplying it out',
     (expression) => {
       // Raised one factor at a time, the power would run until the evaluation timeout.
@@ -466,6 +475,166 @@ describe('rational roots under Fraction', () => {
     expect(evaluate('map([4, 9], sqrt)').result).toBe('[2/1, 3/1]');
     expect(failure('map([4, 2], sqrt)').reason).toBe('fraction_unsupported');
     expect(failure('map([1, 0], gamma)').reason).toBe('undefined_result');
+  });
+});
+
+describe('complex intermediates under Fraction', () => {
+  it('keeps invalid complex syntax distinct from rounded input', () => {
+    expect(failure('add("bad",i)').reason).toBe('type_mismatch');
+    expect(failure('complex("1.1.3i")').reason).toBe('evaluation_failed');
+  });
+
+  it.each([
+    '(10^16+1)*i - 10^16*i',
+    '(10^16 + 1 + 0i) - 10^16',
+    'floor(abs(1+i))',
+    'floor(norm(1+i))',
+    'floor(norm([1,1]))',
+    'floor(norm([1,2,3],"fro"))',
+    'floor(norm([1,1],number(2)))',
+    'floor(norm([1,1],number(3)))',
+    'floor(norm([1+i]))',
+    'floor(norm([i,i]))',
+    'norm([100000000i,i])',
+    'floor(norm([i,i],"fro"))',
+    'floor(norm([1+i],"inf"))',
+    'floor(norm([i,0;0,i],"fro"))',
+    'floor(norm([1+i,0;0,1+i]))',
+    'norm([100000000+i,0;0,1])',
+    'norm([100000000+i,0;0,1],number(2))',
+    'norm([100000000+i,0,0;0,1,0;0,0,1])',
+    'norm([3i,4i,0;4i,3i,0;0,0,i])',
+    '(1+i)^(10^20 + 0i)',
+    'floor((1+i).abs())',
+    '(9007199254740990+i).abs()',
+    'floor((1+i).arg())',
+    'floor(map([1+i],abs))',
+    'floor(abs(sparse([1+i,0])))',
+    're((1+i).div(3+0i).mul(3+0i))',
+    'floor(sin(i))',
+    'floor(map([i],sin))',
+    'floor(arg(i))',
+    'floor(exp(i))',
+    'im(complex("1.00000000000000001+i"))',
+    'complex("9007199254740991+2-9007199254740991")',
+    'im(complex("10_000_000_000_000_001+i"))',
+    'im(add("10000000000000001+i",i))',
+    'im(add("1.00000000000000001+i",i))',
+    'im(add("9007199254740991+2-9007199254740991+i",i))',
+    'im(subtract(i,"1.00000000000000001+i"))',
+    'im(multiply(i,"1.00000000000000001+i"))',
+    'im(divide(i,"1.00000000000000001+i"))',
+    'im(complex("9007199254740991+2-9007199254740991+i"))',
+    'floor(sqrt(2+0i))',
+    'floor(abs(9007199254740990+i))',
+    'floor(abs(1+i)^2)',
+    'floor(abs(1/3*i))',
+    'floor(abs((10^16+1)/10^16*i))',
+    'floor((1+i)/3)',
+    'floor([1+i]/3)',
+    'floor(divide(1+i,3))',
+    'floor((1+i) ./ 3)',
+    'i/3*3',
+    'subtract(multiply(i,10^16+1),multiply(i,10^16))',
+    'im(complex(10^16+1))',
+    'im(complex({re:10^16+1, im:0}))',
+    'im(complex("10000000000000001+2i"))',
+    'im(complex([1,2;3,10^16+1]))',
+    'im([[1,2],[3,10^16+1]] .* i)',
+    'floor(abs([[1,2],[3,1+i]]))',
+    'map([1,2],f(x)=floor(abs(x+i)))',
+    're(sum([9007199254740991+i,1,-1]))',
+    're((9007199254740991+i)+1-1)',
+    're((1+i)/3*3)',
+  ])('rejects %s before a parent hides rounding', async (expression) => {
+    const response = await runToolContract(calculateTool, { expression, numericType: 'Fraction' });
+    const hint = 'Retry with numericType "number" or "BigNumber"';
+    expect(response.structuredContent).toMatchObject({
+      error: {
+        data: { reason: 'fraction_unsupported', recovery: { hint: expect.stringContaining(hint) } },
+      },
+    });
+    expect(textOf(response)).toContain('reason fraction_unsupported');
+    expect(textOf(response)).toContain(hint);
+  });
+
+  it.each([
+    ['(1+i)^2', '2i'],
+    ['abs(3+4i)', '5'],
+    ['norm([3i,4i])', '5'],
+    ['norm([3,4])', '5/1'],
+    ['norm([3,4],"fro")', '5/1'],
+    ['norm([1,1;1,1],"fro")', '2/1'],
+    ['norm([1+i,1+i])', '2'],
+    ['norm([3i,4])', '5/1'],
+    ['norm([3i,4i],"inf")', '4'],
+    ['norm([3i,4i],"-inf")', '3'],
+    ['norm([3i/2,2i],"-inf")*2', '3/1'],
+    ['norm([3i/2,2i;0,0])*2', '5/1'],
+    ['norm([3i,4i;0,0],"fro")', '5'],
+    ['norm([i,0;0,i])', '1'],
+    ['norm([3i,4i;4i,3i])', '7'],
+    ['norm([3i,4i;4i,-3i])', '5'],
+    ['norm([1+i,1+i;0,0])', '2'],
+    ['norm([3i,4i],number(2))', '5'],
+    ['norm([3,4;4,3])', '7'],
+    ['norm([i,0,0;0,2i,0;0,0,3i])', '3'],
+    ['norm([0,i,0;0,0,i;i,0,0])', '1'],
+    ['i/2*2', 'i'],
+    ['floor((1+i)/2)', '0'],
+    ['floor([1+i]/2)', '[0]'],
+    ['(3+4i).abs()', '5'],
+    ['complex(3,4)', '3 + 4i'],
+    ['complex("1.5+2i")*2', '3 + 4i'],
+    ['add("2+3i",i)', '2 + 4i'],
+    ['complex("1i+2e2")', '200 + i'],
+    ['complex("2+.5i")*2', '4 + i'],
+    ['complex("i2+3-2")', '1 + 2i'],
+    ['complex("9007199254740991+i")-9007199254740990', '1 + i'],
+    ['complex("2+i3-i2")', '2 + i'],
+    ['complex({r:5,phi:0})', '5'],
+    ['complex({abs:5,arg:0})', '5'],
+    ['complex({re:3, im:4})', '3 + 4i'],
+    ['complex("1+3i")', '1 + 3i'],
+    ['(2+4i)/(1+2i)', '2'],
+    ['(9007199254740991+i)-9007199254740990', '1 + i'],
+  ])('keeps %s exact on both surfaces', async (expression, result) => {
+    const response = await runToolContract(calculateTool, { expression, numericType: 'Fraction' });
+    expect(response.structuredContent).toMatchObject({ result });
+    expect(textOf(response)).toContain(result);
+  });
+});
+
+describe('complex text in Fraction mode', () => {
+  const math = create(all as FactoryFunctionMap, { number: 'Fraction' });
+  beforeAll(() => installComplexArithmetic(math, math.import.bind(math)));
+
+  it.each([
+    ['real and imaginary parts', (n: number) => `${'0'.repeat(n)}1+i`],
+    ['a terminal newline', (n: number) => `i${'0'.repeat(n)}1\n`],
+    ['embedded line breaks', (n: number) => `${' \r\n'.repeat(Math.ceil(n / 3))}i`],
+  ] as const)(
+    'scans %s in linear time',
+    (_, input) => {
+      expect(math.complex(input(8)).im).toBe(1);
+      expectLinear(input, (text) => math.complex(text));
+    },
+    0,
+  );
+});
+
+describe('multinomial group sizes', () => {
+  it.each([
+    ['multinomial([0, 2])', '1'],
+    ['multinomial(0,0)', '1'],
+    ['multinomial(3)', '1'],
+    ['multinomial(1,0,2,3)', '60'],
+    ['multinomial(sparse([0,2;3,4]))', '1260'],
+    ['multinomial([1,2;3,4])', '12600'],
+  ])('%s accepts group sizes in all modes', (expression, result) => {
+    expect(evaluate(expression).result).toBe(`${result}/1`);
+    expect(evaluate(expression, 'number').result).toBe(result);
+    expect(evaluate(expression, 'BigNumber').result).toBe(result);
   });
 });
 

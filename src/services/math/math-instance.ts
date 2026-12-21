@@ -12,16 +12,16 @@ import {
   type BigNumber,
   create,
   type Fraction,
-  factory,
-  isBigNumber,
-  isCollection,
-  isFraction,
   type MathNode,
   type SimplifyRule,
   type UnitDefinition,
 } from 'mathjs';
 import { createDateFunctions } from './date-functions.js';
-import { installFractionExact } from './fraction-exact.js';
+import {
+  installComplexArithmetic,
+  installFractionExact,
+  installMatrixMultinomial,
+} from './fraction-exact.js';
 import { installFunctionNames } from './function-names.js';
 import { createIntegrate } from './integrate.js';
 import { installSizeGuards } from './size-guard.js';
@@ -229,61 +229,6 @@ function registerCustomUnits(math: ReturnType<typeof create>): () => void {
 }
 
 /**
- * `args` with the dimension of a `(collection, dimension, normalization)` call
- * moved to zero-based: a number or BigNumber, or a whole-number Fraction, which
- * the instance's dimension guard then reads as a number. Any other call is
- * returned unchanged.
- */
-function zeroBasedNormalizedDimension(args: unknown[]): unknown[] {
-  const [collection, dimension, normalization] = args;
-  if (args.length !== 3 || !isCollection(collection) || typeof normalization !== 'string') {
-    return args;
-  }
-  if (typeof dimension === 'number') return [collection, dimension - 1, normalization];
-  if (isBigNumber(dimension)) return [collection, dimension.minus(1), normalization];
-  if (isFraction(dimension) && Number(dimension.d) === 1) {
-    return [collection, dimension.sub(1), normalization];
-  }
-  return args;
-}
-
-/**
- * Read the dimension of `std(A, dim, normalization)` and `variance(A, dim,
- * normalization)` one-based, as every other expression dimension is: math.js's
- * transforms move a dimension to zero-based only in the two-argument form
- * (josdejong/mathjs#3779), so `std([1, 2; 3, 4], 1, "uncorrected")` reduced the
- * second axis. Each transform is wrapped to move that dimension first; the
- * transform still reports an out-of-range dimension one-based. The wrapped
- * transform resolves lazily, through the getter math.js installed for it. Must
- * run after installSizeGuards, which rebuilds these transforms on a Fraction
- * instance.
- */
-function installNormalizedDimensions(
-  math: ReturnType<typeof create>,
-  mathImport: ReturnType<typeof create>['import'],
-): void {
-  const transforms = (math as unknown as { expression: { transform: Record<string, unknown> } })
-    .expression.transform;
-  const wrapped = ['std', 'variance'].map((name) => {
-    const resolve = Object.getOwnPropertyDescriptor(transforms, name)?.get?.bind(transforms);
-    if (!resolve) throw new Error(`No lazy math.js "${name}" transform to wrap.`);
-    // Importing over an existing transform deletes it rather than replacing it.
-    delete transforms[name];
-    return factory(
-      name,
-      ['typed'],
-      ({ typed }: { typed: ReturnType<typeof create>['typed'] }) =>
-        typed(name, {
-          '...any': (args: unknown[]) =>
-            (resolve() as (...values: unknown[]) => unknown)(...zeroBasedNormalizedDimension(args)),
-        }),
-      { isTransformFunction: true },
-    );
-  });
-  mathImport(wrapped as never, { override: true });
-}
-
-/**
  * What a BigNumber argument to `zeta` fails with. math.js sums `zeta`'s series to a
  * length set by `relTol` (12 terms at the default 1e-12), so its BigNumber result is
  * correct to about 7 of the 64 significant digits it returns: `zeta(2)` gives
@@ -321,6 +266,8 @@ export function createMathInstance(number: 'number' | 'BigNumber' | 'Fraction'):
   const math = create(all!, { number });
   // Capture math.import before it's disabled — needed for the imports and guards below.
   const mathImport = math.import.bind(math);
+  if (number === 'Fraction') installComplexArithmetic(math, mathImport);
+  else installMatrixMultinomial(math, mathImport);
 
   // fraction.js cannot read exponent notation, so a Fraction-mode literal such as
   // `2e5` fails to parse. The parser converts literals through `numeric`, which it
@@ -374,9 +321,6 @@ export function createMathInstance(number: 'number' | 'BigNumber' | 'Fraction'):
   // Value bindings for the statistics and combinatorics synonyms, and `eigenvalues`;
   // a synonym call is renamed on the parse tree instead (see inspectTree).
   installFunctionNames(mathImport);
-
-  // After installSizeGuards, which rebuilds these transforms on a Fraction instance.
-  installNormalizedDimensions(math, mathImport);
 
   // On every instance: a bignumber() argument reaches the BigNumber signature in any mode.
   refuseBigNumberZeta(math, mathImport);

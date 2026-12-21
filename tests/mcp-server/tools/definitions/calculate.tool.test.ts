@@ -828,6 +828,16 @@ describe('dates and integrals on both response surfaces', () => {
     },
     { input: { expression: 'weekday("2026-10-26")' }, result: '"Monday"', resultType: 'string' },
     {
+      input: { expression: 'dateAdd("2024-2-28", 1)', numericType: 'Fraction' },
+      result: '"2024-02-29"',
+      resultType: 'string',
+    },
+    {
+      input: { expression: 'dateDiff("2026-1-5", "2026-3-1")', numericType: 'BigNumber' },
+      result: '55',
+      resultType: 'number',
+    },
+    {
       input: { expression: 'integrate(exp(-x^2), x, 0, 1)', precision: 12 },
       result: '0.746824132812',
       resultType: 'number',
@@ -847,6 +857,12 @@ describe('dates and integrals on both response surfaces', () => {
   });
 
   it.each<{ input: ToolInput; reason: string; message: string; hint: string }>([
+    {
+      input: { expression: 'isoWeek("2026-2-29")' },
+      reason: 'evaluation_failed',
+      message: 'February 2026 has 28 days',
+      hint: declaredRecovery('evaluation_failed'),
+    },
     {
       input: { expression: 'isoWeek(2026-10-26)' },
       reason: 'evaluation_failed',

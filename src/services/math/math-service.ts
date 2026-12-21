@@ -12,6 +12,7 @@ import {
   type FunctionAssignmentNode,
   type FunctionNode,
   type IndexNode,
+  isAccessorNode,
   isBigNumber,
   isComplex,
   isHelp,
@@ -23,7 +24,12 @@ import {
   type SymbolNode,
 } from 'mathjs';
 import type { ServerConfig } from '@/config/server-config.js';
-import { fractionFailureIn } from './fraction-exact.js';
+import {
+  complexMagnitude,
+  FractionResultError,
+  fractionFailureIn,
+  isVerifiedComplex,
+} from './fraction-exact.js';
 import {
   callsRoutedFunction,
   canonicalName,
@@ -152,7 +158,7 @@ const FLOAT_TO_FRACTION_ERROR =
 
 /** `fraction_unsupported` message for a function Fraction mode cannot compute. */
 const FRACTION_FUNCTION_MESSAGE =
-  'numericType "Fraction" cannot compute this expression: either its result has no exact rational value (e.g. sqrt(2), sin(1), log(3)), or it calls a function Fraction mode cannot compute, even for a rational result (e.g. log2(8), stirlingS2(5, 2)). Retry with numericType "number" or "BigNumber".';
+  'numericType "Fraction" cannot compute this expression: its result has no exact rational value (e.g. sqrt(2), sin(1), log(3)), a complex step cannot be verified exactly with 64-bit float components, or it calls a function Fraction mode cannot compute, even for a rational result (e.g. log2(8), stirlingS2(5, 2)). Retry with numericType "number" or "BigNumber".';
 
 /** `undefined_result` message: a non-finite value, or a Fraction division by zero. */
 const UNDEFINED_RESULT_MESSAGE =
@@ -160,7 +166,7 @@ const UNDEFINED_RESULT_MESSAGE =
 
 /** `fraction_unsupported` message for a Fraction-mode evaluation that picked up a float. */
 const FRACTION_FLOAT_MESSAGE =
-  'numericType "Fraction" cannot return this result exactly: the expression uses a value Fraction mode holds only as a rounded 64-bit float — an irrational constant (pi, e), a complex number with a non-integer part, or a float from number() or random(). Retry with numericType "number" or "BigNumber".';
+  'numericType "Fraction" cannot return this result exactly: the expression uses a rounded 64-bit float (pi, e, number() or random()) or a complex result whose parts are not safe integers. Retry with numericType "number" or "BigNumber".';
 
 /** math.js derivative error for a function or operator it has no differentiation rule for. */
 const NO_DERIVATIVE_RULE = /^Cannot process (function|operator) "([^"]+)" in derivative/;
@@ -315,7 +321,7 @@ interface TreeInspection {
  * any later override on the instance. The tree is evaluated as-is afterwards,
  * never re-stringified: a Fraction-mode tree prints `0.1` as `1/10`.
  */
-function inspectTree(tree: MathNode): TreeInspection {
+function inspectTree(tree: MathNode, fraction: boolean): TreeInspection {
   const inspection: TreeInspection = {
     stringifies: false,
     clockCall: undefined,
@@ -330,8 +336,20 @@ function inspectTree(tree: MathNode): TreeInspection {
   /** Calls to a synonym or a solver name, in walk order; renamed or routed after the walk. */
   const namedCalls: SymbolNode[] = [];
   bodyFailure = undefined;
+  const polarMethods = new Map<MathNode, string>();
   tree.traverse((node, path) => {
-    if (VALUE_BUILDING_NODES.has(node.type)) meterNode(node);
+    if (fraction && node.type === 'FunctionNode') {
+      const { fn } = node as FunctionNode<MathNode>;
+      if (isAccessorNode(fn) && ['abs', 'arg', 'toPolar'].includes(fn.name)) {
+        polarMethods.set(fn.object, fn.name);
+      }
+    }
+    const polar = polarMethods.get(node);
+    if (VALUE_BUILDING_NODES.has(node.type)) {
+      const check =
+        fraction && (node.type === 'FunctionNode' || polar) ? complexCheck(polar) : undefined;
+      meterNode(node, check);
+    } else if (polar) meterNode(node, complexCheck(polar));
     if (node.type === 'FunctionAssignmentNode') {
       const { name, params, expr } = node as FunctionAssignmentNode;
       defined.add(name);
@@ -418,11 +436,11 @@ function bodyFailureIn(message: string): McpError | undefined {
 interface ResultScan {
   /** Leaf elements seen so far; the walk stops once this passes the limit. */
   elements: number;
-  /** Whether to look for float approximations — set under numericType "Fraction". */
-  readonly exactOnly: boolean;
+  /** Intermediate complex components can be exact binary fractions. Final ones must be safe integers. */
+  readonly exactness: 'none' | 'complex' | 'final';
   /** A `help()` object appears somewhere in the value. */
   help: boolean;
-  /** With `exactOnly`, some number in the value is a float approximation. */
+  /** A value failed the selected exactness check. */
   inexact: boolean;
   /** Some number in the value is Infinity, -Infinity, or NaN. */
   nonFinite: boolean;
@@ -455,12 +473,47 @@ function isFloatApproximation(value: unknown): boolean {
 /** Record a scalar's non-finite and float-approximation findings on the scan. */
 function scanScalar(value: unknown, scan: ResultScan): void {
   if (isNonFiniteScalar(value)) scan.nonFinite = true;
-  if (scan.exactOnly && isFloatApproximation(value)) scan.inexact = true;
+  if (scan.exactness === 'complex') {
+    if (isComplex(value) && !isVerifiedComplex(value)) scan.inexact = true;
+  } else if (scan.exactness === 'final' && isFloatApproximation(value)) scan.inexact = true;
+}
+
+/**
+ * Check complex function results before a caller can round them, including
+ * callbacks passed by name and complex.js methods outside math.js dispatch.
+ */
+function complexCheck(polar: string | undefined) {
+  return (value: unknown) => {
+    if (polar && isComplex(value)) {
+      if (polar !== 'arg') complexMagnitude(value);
+      if (polar !== 'abs' && (value.re < 0 || value.im !== 0)) {
+        throw new FractionResultError('fraction_unsupported', 'Irrational complex angle.');
+      }
+    }
+    if (!value || typeof value !== 'object') return;
+    const scan = inspectResult(value, Infinity, 'complex');
+    if (scan.inexact) {
+      throw new FractionResultError(
+        scan.nonFinite ? 'undefined_result' : 'fraction_unsupported',
+        'Inexact complex result.',
+      );
+    }
+  };
+}
+
+function inspectResult(
+  value: unknown,
+  limit: number,
+  exactness: ResultScan['exactness'],
+): ResultScan {
+  const scan = { elements: 0, help: false, nonFinite: false, inexact: false, exactness };
+  scanResult(value, limit, scan);
+  return scan;
 }
 
 /**
  * Walk a result once, counting leaf elements (stopping past `limit`) and flagging
- * `help()` objects, non-finite numbers, and — with `exactOnly` — float
+ * `help()` objects, non-finite numbers, and — in Fraction mode — float
  * approximations. The number checks reach every container a result can nest a
  * number in — matrix elements (dense data, or a sparse matrix's stored values,
  * never densified), `Complex` parts, a `Unit`'s magnitude, `BigNumber`s, and
@@ -720,7 +773,7 @@ export class MathService {
       routedCall: routed,
       valueNames,
       clockCall,
-    } = withinStack(() => inspectTree(tree));
+    } = withinStack(() => inspectTree(tree, inst === this.fractionInstance));
     // `.toString()` / `.toLocaleString()` on a function-valued identifier
     // (`cos.toString()`) returns the function's source as a plain string, slipping
     // past validateResultType, which only sees the value after stringification. No
@@ -802,14 +855,7 @@ export class MathService {
       throw this.resultTooLarge();
     }
     const elementLimit = Math.floor(maxResultLength / MIN_CHARS_PER_ELEMENT);
-    const scan: ResultScan = {
-      elements: 0,
-      help: false,
-      nonFinite: false,
-      exactOnly: numericType === 'Fraction',
-      inexact: false,
-    };
-    scanResult(raw, elementLimit, scan);
+    const scan = inspectResult(raw, elementLimit, numericType === 'Fraction' ? 'final' : 'none');
     if (scan.help) {
       throw declared(
         'disallowed_result_type',
@@ -1050,6 +1096,7 @@ interface TypedErrorData {
   actual?: unknown;
   category?: unknown;
   expected?: unknown;
+  fn?: unknown;
 }
 
 /**
@@ -1069,11 +1116,12 @@ function recoveryHint(
   if (FLOAT_TO_BIGNUMBER_ERROR.test(message)) return FLOAT_TO_BIGNUMBER_HINT;
   if (numericType !== 'BigNumber') return undefined;
   const lists = (value: unknown, type: string) => Array.isArray(value) && value.includes(type);
-  // wrongType's `expected` lists only types the argument is not, so never BigNumber here.
+  // rightLogShift accepts BigNumber only beside a collection. Its dispatch
+  // error therefore lists only matrices when both operands are BigNumbers.
   const wantsNumber =
     data?.category === 'wrongType' &&
     lists(data.actual, 'BigNumber') &&
-    lists(data.expected, 'number');
+    (lists(data.expected, 'number') || data.fn === 'rightLogShift');
   const unimplemented =
     NO_BIGNUMBER_IMPLEMENTATION.test(message) || message.includes(BIGNUMBER_ZETA_ERROR);
   return wantsNumber || unimplemented ? NO_BIGNUMBER_HINT : undefined;

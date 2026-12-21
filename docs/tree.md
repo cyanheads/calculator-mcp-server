@@ -1,6 +1,6 @@
 # calculator-mcp-server - Directory Structure
 
-Generated on: 2026-11-12 15:13:44
+Generated on: 2026-12-21 04:25:24
 
 ```text
 calculator-mcp-server/
@@ -133,8 +133,6 @@ calculator-mcp-server/
 │   ├── clean-mcpb.ts
 │   ├── clean.ts
 │   ├── devcheck.ts
-│   ├── devdocs.ts
-│   ├── fetch-openapi-spec.ts
 │   ├── install-otel.ts
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
@@ -142,8 +140,7 @@ calculator-mcp-server/
 │   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   ├── split-changelog.ts
-│   ├── tree.ts
-│   └── update-coverage.ts
+│   └── tree.ts
 ├── skills/
 │   └── calculator-guide/
 │       └── SKILL.md
@@ -174,6 +171,7 @@ calculator-mcp-server/
 │   ├── config/
 │   │   └── server-config.test.ts
 │   ├── helpers/
+│   │   ├── expect-linear.ts
 │   │   └── markdown.ts
 │   ├── mcp-server/
 │   │   ├── resources/
@@ -190,6 +188,7 @@ calculator-mcp-server/
 │           ├── fixtures/
 │           │   └── python-dates.json
 │           ├── date-functions.test.ts
+│           ├── dispatch.test.ts
 │           ├── fraction-exact.test.ts
 │           ├── function-names.test.ts
 │           ├── integrate.test.ts
@@ -218,6 +217,7 @@ calculator-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 
