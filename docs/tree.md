@@ -1,6 +1,6 @@
 # calculator-mcp-server - Directory Structure
 
-Generated on: 2026-12-21 04:25:24
+Generated on: 2026-12-21 05:33:53
 
 ```text
 calculator-mcp-server/
@@ -30,6 +30,7 @@ calculator-mcp-server/
 │   ├── 0.4.x/
 │   ├── 0.5.x/
 │   ├── 0.6.x/
+│   ├── 0.7.x/
 │   └── template.md
 ├── claude-plans/
 ├── docs/

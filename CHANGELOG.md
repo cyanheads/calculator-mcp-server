@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.7.0](changelog/0.7.x/0.7.0.md) — 2026-12-20 · ⚠️ Breaking
+
+Year-first dates with unpadded month and day, exact `mod` for dividends past 2^53, intermediate-step checks for complex Fraction arithmetic, and corrected error text for `erf`, `rightLogShift`, and one-argument `bitAnd`/`bitOr`. Breaking: `i/3*3` under Fraction now fails with `fraction_unsupported`.
+
 ## [0.6.0](changelog/0.6.x/0.6.0.md) — 2026-11-12 · ⚠️ Breaking · 🛡️ Security
 
 Date arithmetic, numeric integrals, exact Fraction combinatorics and roots, operator spellings from Python and typeset math, and a published calculator-guide skill. Breaking: BigNumber scope values, zero averaging dimensions, oversized ranges and sequence indexes, and other calls that returned a result now fail.
