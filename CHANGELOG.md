@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.7.1](changelog/0.7.x/0.7.1.md) — 2026-12-20
+
+Fraction mode computes `inv`, `pinv`, `det`, `lup` and `lusolve` of complex matrices with exact intermediates again, and complex `expm` is exact when A³ is zero.
+
 ## [0.7.0](changelog/0.7.x/0.7.0.md) — 2026-12-20 · ⚠️ Breaking
 
 Year-first dates with unpadded month and day, exact `mod` for dividends past 2^53, intermediate-step checks for complex Fraction arithmetic, and corrected error text for `erf`, `rightLogShift`, and one-argument `bitAnd`/`bitOr`. Breaking: `i/3*3` under Fraction now fails with `fraction_unsupported`.
