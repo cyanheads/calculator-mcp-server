@@ -821,11 +821,26 @@ export function installComplexArithmetic(
     { override: true },
   );
   mathImport({ polynomialRoot }, { override: true });
-  // Capturing polynomialRoot also resolves divide with the original divideScalar.
-  // Size guards rebuild add, subtract and multiply. Rebind division here too.
-  mathImport((all as FactoryFunctionMap).createDivide as unknown as MathFactory, {
-    override: true,
-  });
+  /**
+   * Capturing norm and polynomialRoot resolved their dependencies against
+   * math.js's float scalars and its sqrt, which has no Fraction signature.
+   * Size guards rebuild add, subtract and multiply. Re-import the rest of the
+   * arithmetic so each resolves on first use against the final functions.
+   */
+  const factories = all as FactoryFunctionMap;
+  mathImport(
+    [
+      factories.createDet,
+      factories.createDivide,
+      factories.createDot,
+      factories.createEigs,
+      factories.createInv,
+      factories.createQr,
+      factories.createUsolve,
+      factories.createUsolveAll,
+    ] as never,
+    { override: true },
+  );
 }
 
 /**

@@ -546,6 +546,9 @@ describe('complex intermediates under Fraction', () => {
     're(sum([9007199254740991+i,1,-1]))',
     're((9007199254740991+i)+1-1)',
     're((1+i)/3*3)',
+    'det([10^8+i, 10^8+0i; 10^8+0i, 10^8-i])',
+    'dot([10^8+i, 10^8+0i], [10^8+i, -10^8+0i])',
+    'inv([10^8+i, 10^8+0i; 10^8+0i, 10^8-i])',
   ])('rejects %s before a parent hides rounding', async (expression) => {
     const response = await runToolContract(calculateTool, { expression, numericType: 'Fraction' });
     const hint = 'Retry with numericType "number" or "BigNumber"';
@@ -656,6 +659,15 @@ describe('sqrtm under Fraction', () => {
       expect(failure(expression).reason).toBe('fraction_unsupported');
     },
   );
+});
+
+describe('matrix decompositions under Fraction', () => {
+  it.each([
+    ['qr([3, 4; 4, 3])', 'Q: [[3/5, 4/5], [4/5, -3/5]]\nR: [[5/1, 24/5], [0, 7/5]]'],
+    ['schur([1, 0; 0, 2])', '{"U": [[1/1, 0/1], [0/1, 1/1]], "T": [[1/1, 0/1], [0/1, 2/1]]}'],
+  ])('%s takes its square roots exactly', (expression, expected) => {
+    expect(evaluate(expression).result).toBe(expected);
+  });
 });
 
 describe('result size under Fraction', () => {
