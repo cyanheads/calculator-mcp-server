@@ -86,6 +86,12 @@ const EXAMPLE_OPTIONS: Record<string, CallOptions> = {
   'sqrt(5+12i) => 3 + 2i': { numericType: 'Fraction' },
   'cbrt(2+11i) => 2 + i': { numericType: 'Fraction' },
   'i/2*2 => i': { numericType: 'Fraction' },
+  'inv([1, 0, 0; 0, 1, 0; 0, 3-i, 1]) => [[1, 0, 0], [0, 1, 0], [0, -3 + i, 1]]': {
+    numericType: 'Fraction',
+  },
+  'expm([0, 0, 0; 1+i, 0, 0; 2, 1-i, 0]) => [[1, 0, 0], [1 + i, 1, 0], [3, 1 - i, 1]]': {
+    numericType: 'Fraction',
+  },
   '3*x**2 + 5*x => 6 * x + 5': { operation: 'derivative', variable: 'x' },
   'log(1000, 10) => 3': { precision: 10 },
   '100 celsius to fahrenheit => 212 fahrenheit': { precision: 6 },
@@ -223,6 +229,7 @@ describe('help content matches callable behavior (#22)', () => {
     ['sin(pi)', { numericType: 'Fraction' }, 'fraction_unsupported'],
     ['i/3*3', { numericType: 'Fraction' }, 'fraction_unsupported'],
     ['floor(abs(1+i))', { numericType: 'Fraction' }, 'fraction_unsupported'],
+    ['inv([1+2i, 0; 0, 1])', { numericType: 'Fraction' }, 'fraction_unsupported'],
     ['random()', { numericType: 'Fraction' }, 'fraction_unsupported'],
     ['exp(1e17)', { numericType: 'BigNumber' }, 'undefined_result'],
     ['asin(2)', { numericType: 'BigNumber' }, 'undefined_result'],

@@ -16,6 +16,14 @@
  * {@link FractionResultError} — never a 64-bit float stand-in, which can round to
  * a value that reads as exact; invalid arguments throw the errors number mode
  * throws for them.
+ *
+ * Fraction mode holds a Complex as two 64-bit floats, so complex values are kept
+ * exact here too: arithmetic, magnitudes, and norms check each result by cross
+ * multiplication (`installComplexArithmetic`); `inv`, `pinv`, `det`, `lup`, and
+ * `lusolve`, and `expm` of a matrix whose cube is zero, eliminate over exact
+ * complex rationals and check only their results (`installExactElimination`);
+ * complex powers and roots are verified against Gaussian integers
+ * (`installExactComplex`).
  * @module services/math/fraction-exact
  */
 
@@ -26,11 +34,14 @@ import {
   type Fraction,
   isBigNumber,
   isComplex,
+  isDenseMatrix,
   isFraction,
   isMatrix,
+  isSparseMatrix,
   type MathArray,
   type MathJsInstance,
   type Matrix,
+  factory as mathFactory,
 } from 'mathjs';
 import { assertDigits, guardBroadcasting, MAX_STRING_LENGTH } from './size-guard.js';
 
@@ -116,15 +127,10 @@ function rootUpperBound(n: bigint, degree: number, bits: number): bigint {
 }
 
 /**
- * The `degree`-th root of `n ≥ 0` when it is an integer, else `undefined`. Integer
- * Newton iteration descends from an upper bound to the floor of the root, which
- * is then checked exactly.
+ * The floor of the `degree`-th root of an `n` with `bits` bits, for `degree < bits`.
+ * Integer Newton iteration descends from an upper bound to it.
  */
-function exactIntegerRoot(n: bigint, degree: bigint): bigint | undefined {
-  if (n < 2n || degree === 1n) return n;
-  const bits = bitLength(n);
-  // 2^bits > n ≥ 2, so a degree of at least `bits` puts the root strictly between 1 and 2.
-  if (degree >= BigInt(bits)) return undefined;
+function integerRootFloor(n: bigint, degree: bigint, bits: number): bigint {
   const k = Number(degree);
   const lower = degree - 1n;
   let x = rootUpperBound(n, k, bits);
@@ -133,6 +139,16 @@ function exactIntegerRoot(n: bigint, degree: bigint): bigint | undefined {
     if (next >= x) break;
     x = next;
   }
+  return x;
+}
+
+/** The `degree`-th root of `n ≥ 0` when it is an integer, else `undefined`. */
+function exactIntegerRoot(n: bigint, degree: bigint): bigint | undefined {
+  if (n < 2n || degree === 1n) return n;
+  const bits = bitLength(n);
+  // 2^bits > n ≥ 2, so a degree of at least `bits` puts the root strictly between 1 and 2.
+  if (degree >= BigInt(bits)) return undefined;
+  const x = integerRootFloor(n, degree, bits);
   return x ** degree === n ? x : undefined;
 }
 
@@ -609,13 +625,21 @@ function scaled(value: number, scale: bigint): bigint {
   return BigInt(value) * scale;
 }
 
-/** Compare by cross multiplication, including when the nearest float looks integral. */
+/**
+ * `n / d` for `d > 0` as the 64-bit float equal to it, when one is: checked by
+ * cross multiplication, including when the nearest float looks integral.
+ */
+function exactFloat(n: bigint, d: bigint): number | undefined {
+  const value = Number(n) / Number(d);
+  if (!(Math.abs(value) <= Number.MAX_SAFE_INTEGER)) return undefined;
+  const scale = binaryScale(value);
+  return scaled(value, scale) * d === n * scale ? value : undefined;
+}
+
+/** `n / d` as an exact float, or a failure: division by zero or a value no float holds. */
 function checkedPart(n: bigint, d: bigint): number {
   if (!d) throw new FractionResultError('undefined_result', 'Complex division by zero.');
-  const value = Number(n) / Number(d);
-  const scale = binaryScale(value);
-  if (scaled(value, scale) * d !== n * scale) inexactComplex();
-  return value;
+  return exactFloat(n, d) ?? inexactComplex();
 }
 
 /** A nearby perfect square can fool even a correctly rounded hypot. */
@@ -626,13 +650,119 @@ export function complexMagnitude(z: Complex): number {
   return checkedPart(root, scale);
 }
 
+// --- Complex rationals held exactly ---
+
+/** A complex number with exact rational parts. */
+interface ComplexRational {
+  readonly im: Fraction;
+  readonly re: Fraction;
+}
+
+/**
+ * The exact value of each held Complex, whose float parts only approximate it and
+ * are never read. Only the linear-algebra functions that eliminate over complex
+ * rationals create held values (see {@link installExactElimination}), and each
+ * settles its result to plain float parts before returning, so none outlives the
+ * call. Inside one, arithmetic with a held operand reads its parts here and holds
+ * its own result.
+ */
+const heldParts = new WeakMap<Complex, ComplexRational>();
+
+/** Relative precision, in bits, of a magnitude the ranking `abs` rounds (see `rank`). */
+const RANKING_BITS = 64n;
+
+/** Exact complex-rational arithmetic over one Fraction instance's number types. */
+function complexRationals(math: MathJsInstance) {
+  const FractionType = (math as unknown as { Fraction: FractionClass }).Fraction;
+  const ComplexType = (math as unknown as { Complex: ComplexClass }).Complex;
+  const zero = new FractionType(0n);
+  const fromFloat = (value: number): Fraction => {
+    const scale = binaryScale(value);
+    return new FractionType(scaled(value, scale), scale);
+  };
+  const toFloat = (x: Fraction): number => exactFloat(x.s * x.n, x.d) ?? inexactComplex();
+  /** A Complex with exact float parts; non-integer parts are recorded as verified. */
+  const verified = (re: number, im: number): Complex => {
+    const z = new ComplexType(re, im);
+    if (!Number.isInteger(re) || !Number.isInteger(im)) verifiedParts.add(z);
+    return z;
+  };
+  /** A Complex's exact value: its held parts, or its float parts read exactly. */
+  const rational = (z: Complex): ComplexRational =>
+    heldParts.get(z) ?? { re: fromFloat(z.re), im: fromFloat(z.im) };
+  const hold = (value: ComplexRational): Complex => {
+    const z = new ComplexType(value.re.valueOf(), value.im.valueOf());
+    heldParts.set(z, value);
+    return z;
+  };
+  type Operation = (x: ComplexRational, y: ComplexRational) => ComplexRational;
+  const operations: Record<'add' | 'subtract' | 'multiply' | 'divide', Operation> = {
+    add: (x, y) => ({ re: x.re.add(y.re), im: x.im.add(y.im) }),
+    subtract: (x, y) => ({ re: x.re.sub(y.re), im: x.im.sub(y.im) }),
+    multiply: (x, y) => ({
+      re: x.re.mul(y.re).sub(x.im.mul(y.im)),
+      im: x.re.mul(y.im).add(x.im.mul(y.re)),
+    }),
+    divide: (x, y) => {
+      const norm = y.re.mul(y.re).add(y.im.mul(y.im));
+      if (norm.n === 0n) {
+        throw new FractionResultError('undefined_result', 'Complex division by zero.');
+      }
+      return {
+        re: x.re.mul(y.re).add(x.im.mul(y.im)).div(norm),
+        im: x.im.mul(y.re).sub(x.re.mul(y.im)).div(norm),
+      };
+    },
+  };
+  return {
+    verified,
+    rational,
+    hold,
+    operations,
+    real: (x: Fraction): ComplexRational => ({ re: x, im: zero }),
+    /** A float read exactly, as the complex arithmetic reads a Complex part. */
+    float: (x: number): ComplexRational => ({ re: fromFloat(x), im: zero }),
+    negate: (x: ComplexRational): ComplexRational => ({ re: x.re.neg(), im: x.im.neg() }),
+    isZero: (x: ComplexRational) => x.re.n === 0n && x.im.n === 0n,
+    equals: (x: ComplexRational, y: ComplexRational) => x.re.equals(y.re) && x.im.equals(y.im),
+    /** A held value as a Complex with exact float parts; fails when no float pair holds it. */
+    settle: (z: Complex): Complex => {
+      const value = heldParts.get(z);
+      return value ? verified(toFloat(value.re), toFloat(value.im)) : z;
+    },
+    /**
+     * A stand-in for `|z|` that orders magnitudes, for math.js code that compares
+     * them (see {@link installExactElimination}): the exact magnitude when it is
+     * rational — a number when a float holds it, so a zero is the number 0 — and
+     * otherwise the magnitude rounded down, by less than 2^-64 of its value, to a
+     * Fraction, so magnitudes more than a factor 1 + 2^-63 apart compare as they
+     * would exactly.
+     */
+    rank: (z: Complex): number | Fraction => {
+      const { re, im } = rational(z);
+      const square = re.mul(re).add(im.mul(im));
+      // |z| = √(n·d) / d for |z|² = n/d.
+      const product = square.n * square.d;
+      const root = exactIntegerRoot(product, 2n);
+      if (root !== undefined) return exactFloat(root, square.d) ?? new FractionType(root, square.d);
+      // √(product · 4^k) ≥ 2^k, so its floor is less than 2^-k of its value below it.
+      const shifted = product << (2n * RANKING_BITS);
+      const floor = integerRootFloor(shifted, 2n, bitLength(shifted));
+      return new FractionType(floor, square.d << RANKING_BITS);
+    },
+  };
+}
+
+type ComplexRationals = ReturnType<typeof complexRationals>;
+
 /** Install before math.js builds matrix arithmetic around its scalar functions. */
 export function installComplexArithmetic(
   math: MathJsInstance,
   mathImport: MathJsInstance['import'],
 ): void {
   const namespace = math as unknown as Record<string, TypedFunction>;
-  const ComplexType = (math as unknown as { Complex: ComplexClass }).Complex;
+  const exact = complexRationals(math);
+  const { verified } = exact;
   const typed = math.typed as unknown as Typed & {
     addConversion(
       conversion: { from: string; to: string; convert: Impl },
@@ -653,11 +783,6 @@ export function installComplexArithmetic(
     }
     if (typeof x !== 'number' || !Number.isSafeInteger(x)) inexactComplex();
     return x;
-  };
-  const verified = (re: number, im: number) => {
-    const z = new ComplexType(re, im);
-    if (!Number.isInteger(re) || !Number.isInteger(im)) verifiedParts.add(z);
-    return z;
   };
   const cartesian = (re: unknown, im: unknown = 0) => verified(part(re), part(im));
   for (const from of ['Fraction', 'BigNumber']) {
@@ -712,6 +837,10 @@ export function installComplexArithmetic(
   );
   const arithmetic =
     (op: 'add' | 'subtract' | 'multiply' | 'divide') => (x: Complex, y: Complex) => {
+      // Inside an exact elimination, a held operand keeps the result exact and held.
+      if (heldParts.has(x) || heldParts.has(y)) {
+        return exact.hold(exact.operations[op](exact.rational(x), exact.rational(y)));
+      }
       const scale = binaryScale(x.re, x.im, y.re, y.im);
       const a = scaled(x.re, scale);
       const b = scaled(x.im, scale);
@@ -731,6 +860,10 @@ export function installComplexArithmetic(
       }
     };
   const multiply = arithmetic('multiply');
+  const complexEquals = (namespace.equalScalar as TypedFunction).signatures['Complex,Complex'] as (
+    x: Complex,
+    y: Complex,
+  ) => boolean;
   const norm = namespace.norm as TypedFunction;
   let realNorm: TypedFunction | undefined;
   const collectionNorm = (input: MathArray | Matrix, order?: unknown) => {
@@ -799,6 +932,13 @@ export function installComplexArithmetic(
       square: extend('square', { Complex: (z: Complex) => multiply(z, z) }),
       cube: extend('cube', { Complex: (z: Complex) => multiply(multiply(z, z), z) }),
       abs: extend('abs', { Complex: complexMagnitude }),
+      // Exact for a held operand: matrix multiply and construction skip entries equal to zero.
+      equalScalar: extend('equalScalar', {
+        'Complex,Complex': (x: Complex, y: Complex) =>
+          heldParts.has(x) || heldParts.has(y)
+            ? exact.equals(exact.rational(x), exact.rational(y))
+            : complexEquals(x, y),
+      }),
       norm: extend('norm', normSignatures),
       arg: extend('arg', {
         Complex: (z: Complex) => (z.im === 0 && z.re >= 0 ? 0 : inexactComplex()),
@@ -830,17 +970,222 @@ export function installComplexArithmetic(
   const factories = all as FactoryFunctionMap;
   mathImport(
     [
-      factories.createDet,
       factories.createDivide,
       factories.createDot,
-      factories.createEigs,
-      factories.createInv,
       factories.createQr,
       factories.createUsolve,
       factories.createUsolveAll,
     ] as never,
     { override: true },
   );
+  installExactElimination(math, mathImport, exact);
+}
+
+/** A math.js factory with its function name, as `all` lists it. */
+type NamedFactory = MathFactory & { fn: string; meta?: unknown };
+
+/** math.js's `factory`: a lazy factory that resolves `dependencies` on first use. */
+const lazyFactory = mathFactory as unknown as (
+  name: string,
+  dependencies: string[],
+  build: (dependencies: Record<string, unknown>) => unknown,
+  meta?: unknown,
+) => unknown;
+
+/** Largest complex `expm` argument (rows of a square matrix) the exact path takes; larger ones fail before any exact work. */
+export const EXACT_COMPLEX_EXPM_MAX_SIZE = 32;
+
+/**
+ * The linear-algebra functions that eliminate over complex rationals, each with
+ * the math.js factories it is built from, in order: the last builds the function,
+ * the others the functions it calls, built alongside it so that their results stay
+ * held for it rather than settled.
+ */
+const EXACT_ELIMINATION: Record<string, readonly string[]> = {
+  det: ['createDet'],
+  lup: ['createLup'],
+  inv: ['createDet', 'createInv'],
+  lusolve: ['createLup', 'createLsolve', 'createUsolve', 'createLusolve'],
+  expm: ['createDet', 'createInv', 'createExpm'],
+};
+
+/** The scalar functions an exact elimination runs on held versions of. */
+const HELD_SCALARS = [
+  'abs',
+  'addScalar',
+  'divideScalar',
+  'isZero',
+  'multiply',
+  'multiplyScalar',
+  'subtractScalar',
+  'unaryMinus',
+];
+
+/**
+ * Rebuild `det`, `lup`, `inv` (and `pinv`, which calls it), `lusolve`, and `expm`
+ * from math.js's own factories to eliminate over complex rationals. Fraction mode
+ * holds a Complex as two 64-bit floats, so an intermediate such as the pivot
+ * reciprocal 1/(3 − i) = (3 + i)/10, or a product past 2^53, has no exact value
+ * there even when every entry of the result has one. These functions run on
+ * scalar functions that compute a complex result exactly and hold it (see
+ * {@link heldParts}), and settle each entry of their result on return: a float
+ * pair holds it, or the call fails with `fraction_unsupported`. Real Fraction
+ * arguments reach math.js's own signatures, as before.
+ *
+ * Running math.js's own algorithms keeps their pivot choices, so a result's row
+ * order and entry types do not depend on whether an intermediate needed holding.
+ * `inv` and `lup` pick the candidate with the largest `abs`, and `expm` sizes its
+ * Padé approximant from a row sum of `abs`; their `abs` ranks complex magnitudes
+ * (`rank`) instead of refusing an irrational one such as |1+i| = √2. `expm` takes a
+ * complex argument only when its cube is zero, and holds it (see `expmArgument`).
+ *
+ * `eigs` gets only the ranking `abs`: it sorts, balances, and deflates by
+ * comparing magnitudes with a tolerance, and computes eigenvectors by inverse
+ * iteration from `Math.random()` vectors normalized by a square root, values no
+ * exact arithmetic keeps rational.
+ */
+function installExactElimination(
+  math: MathJsInstance,
+  mathImport: MathJsInstance['import'],
+  exact: ComplexRationals,
+): void {
+  const typed = math.typed as unknown as Typed;
+  const factories = all as unknown as Record<string, NamedFactory>;
+  type Unary = (x: unknown) => unknown;
+  type Binary = (x: unknown, y: unknown) => unknown;
+  /**
+   * The value of a scalar operand when it meets a Complex: a number or Fraction
+   * as a real one. A typed signature for each pair would also catch a number beside
+   * a Fraction, through math.js's number-to-Complex conversion, which typed-function
+   * prefers to the number-to-Fraction one; plain wrappers leave every other pair to
+   * the instance's own function.
+   */
+  const operand = (x: unknown): ComplexRational | undefined => {
+    if (isComplex(x)) return exact.rational(x);
+    if (isFraction(x)) return exact.real(x);
+    if (typeof x === 'number') return exact.float(x);
+    return undefined;
+  };
+  const held =
+    (op: (x: ComplexRational, y: ComplexRational) => ComplexRational) =>
+    (base: unknown): Binary =>
+    (x, y) => {
+      const [a, b] = isComplex(x) || isComplex(y) ? [operand(x), operand(y)] : [];
+      return a && b ? exact.hold(op(a, b)) : (base as Binary)(x, y);
+    };
+  const ofComplex =
+    (complex: (z: Complex) => unknown) =>
+    (base: unknown): Unary =>
+    (x) =>
+      isComplex(x) ? complex(x) : (base as Unary)(x);
+  const ranking = ofComplex(exact.rank);
+  const { add, subtract, multiply, divide } = exact.operations;
+  /** The scalar functions an elimination calls, computing each complex result exactly and holding it. */
+  const heldScalars = (deps: Record<string, unknown>) => ({
+    abs: ranking(deps.abs),
+    addScalar: held(add)(deps.addScalar),
+    divideScalar: held(divide)(deps.divideScalar),
+    isZero: ofComplex((z) => exact.isZero(exact.rational(z)))(deps.isZero),
+    multiply: held(multiply)(deps.multiply),
+    multiplyScalar: held(multiply)(deps.multiplyScalar),
+    subtractScalar: held(subtract)(deps.subtractScalar),
+    unaryMinus: ofComplex((z) => exact.hold(exact.negate(exact.rational(z))))(deps.unaryMinus),
+  });
+
+  /** Settle every held entry of a result in place: a Complex, a collection, or lup's `{ L, U, p }`. */
+  const settle = (value: unknown): unknown => {
+    if (isComplex(value)) return exact.settle(value);
+    if (Array.isArray(value)) {
+      for (const [i, entry] of value.entries()) value[i] = settle(entry);
+    } else if (isDenseMatrix(value)) {
+      settle(value.valueOf());
+    } else if (isSparseMatrix(value)) {
+      settle((value as unknown as { _values?: unknown[] })._values ?? []);
+    } else if (
+      typeof value === 'object' &&
+      value !== null &&
+      Object.getPrototypeOf(value) === Object.prototype
+    ) {
+      const record = value as Record<string, unknown>;
+      for (const key of Object.keys(record)) record[key] = settle(record[key]);
+    }
+    return value;
+  };
+  const zero = exact.float(0);
+  const product = (x: ComplexRational[][], y: ComplexRational[][]) =>
+    x.map((row) =>
+      (y[0] ?? []).map((_, j) =>
+        row.reduce((sum, a, k) => add(sum, multiply(a, y[k]?.[j] ?? zero)), zero),
+      ),
+    );
+  /**
+   * `expm`'s argument when it has a complex entry: every entry held, so that the
+   * steps math.js runs through the instance's own matrix `multiply` and `add` stay
+   * exact, and real entries never meet math.js's Padé coefficients, which it
+   * computes as 64-bit floats. exp(A) is rational only for a nilpotent A, and from
+   * those coefficients the result comes out exact only when A³ = 0, where their
+   * rounding cancels; any other complex argument fails here, before exact
+   * squarings whose entries double in size each time.
+   */
+  const expmArgument = (A: Matrix): Matrix => {
+    const [rows, columns] = A.size();
+    const entries = A.toArray() as unknown[][];
+    if (rows !== columns || !entries.some((row) => row.some(isComplex))) return A;
+    if ((rows ?? 0) > EXACT_COMPLEX_EXPM_MAX_SIZE) {
+      throw new FractionResultError(
+        'fraction_unsupported',
+        `expm of a complex matrix is exact only up to ${EXACT_COMPLEX_EXPM_MAX_SIZE}×${EXACT_COMPLEX_EXPM_MAX_SIZE}.`,
+      );
+    }
+    const exactEntries = entries.map((row) => row.map(operand));
+    if (exactEntries.some((row) => row.some((entry) => entry === undefined))) return A;
+    const matrix = exactEntries as ComplexRational[][];
+    if (product(product(matrix, matrix), matrix).some((row) => row.some((x) => !exact.isZero(x)))) {
+      throw new FractionResultError(
+        'fraction_unsupported',
+        'expm of a complex matrix is exact only when its cube is zero.',
+      );
+    }
+    return A.map((entry: unknown) => exact.hold(operand(entry) as ComplexRational));
+  };
+  /** `fn` with its result settled, and for `expm` its argument prepared. */
+  const settled = (fn: TypedFunction, name: string) => {
+    const signatures: Record<string, Impl> = {};
+    for (const [signature, impl] of Object.entries(fn.signatures)) {
+      const call = impl as (...args: unknown[]) => unknown;
+      signatures[signature] = (...args: unknown[]) =>
+        settle(call(...(name === 'expm' ? (args as Matrix[]).map(expmArgument) : args)));
+    }
+    return typed(name, signatures);
+  };
+
+  const pick = (from: Record<string, unknown>, names: string[]) =>
+    Object.fromEntries(names.map((name) => [name, from[name]]));
+  const eliminations = Object.entries(EXACT_ELIMINATION).map(([name, parts]) => {
+    const chain = parts.map((part) => factories[part] as NamedFactory);
+    const built = new Set(chain.map((factory) => factory.fn));
+    const dependencies = [
+      ...new Set([...HELD_SCALARS, ...chain.flatMap((factory) => factory.dependencies)]),
+    ].filter((dependency) => !built.has(dependency));
+    return lazyFactory(
+      name,
+      dependencies,
+      (deps) => {
+        const scope: Record<string, unknown> = { ...deps, ...heldScalars(deps) };
+        for (const factory of chain) scope[factory.fn] = factory(pick(scope, factory.dependencies));
+        return settled(scope[name] as TypedFunction, name);
+      },
+      chain.at(-1)?.meta,
+    );
+  });
+  const eigs = factories.createEigs as NamedFactory;
+  const rankedEigs = lazyFactory(
+    eigs.fn,
+    eigs.dependencies,
+    (deps) => eigs({ ...deps, abs: ranking(deps.abs) }),
+    eigs.meta,
+  );
+  mathImport([...eliminations, rankedEigs] as never, { override: true });
 }
 
 /**

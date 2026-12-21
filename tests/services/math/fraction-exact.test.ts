@@ -546,9 +546,7 @@ describe('complex intermediates under Fraction', () => {
     're(sum([9007199254740991+i,1,-1]))',
     're((9007199254740991+i)+1-1)',
     're((1+i)/3*3)',
-    'det([10^8+i, 10^8+0i; 10^8+0i, 10^8-i])',
     'dot([10^8+i, 10^8+0i], [10^8+i, -10^8+0i])',
-    'inv([10^8+i, 10^8+0i; 10^8+0i, 10^8-i])',
   ])('rejects %s before a parent hides rounding', async (expression) => {
     const response = await runToolContract(calculateTool, { expression, numericType: 'Fraction' });
     const hint = 'Retry with numericType "number" or "BigNumber"';
@@ -667,6 +665,232 @@ describe('matrix decompositions under Fraction', () => {
     ['schur([1, 0; 0, 2])', '{"U": [[1/1, 0/1], [0/1, 1/1]], "T": [[1/1, 0/1], [0/1, 2/1]]}'],
   ])('%s takes its square roots exactly', (expression, expected) => {
     expect(evaluate(expression).result).toBe(expected);
+  });
+});
+
+describe('matrix pivots under Fraction', () => {
+  it.each([
+    [
+      'inv([1, 2, 3; 0, 1, 4; 5, 6, 0])',
+      '[[-24/1, 18/1, 5/1], [20/1, -15/1, -4/1], [-5/1, 4/1, 1/1]]',
+    ],
+    [
+      'inv([0, 1, 2; 1, 0, 3; 4, -3, 8])',
+      '[[-9/2, 7/1, -3/2], [-2/1, 4/1, -1/1], [3/2, -2/1, 1/2]]',
+    ],
+    [
+      'inv([1, 2, 3, 4; 0, 1, 2, 3; 0, 0, 1, 2; 1, 0, 0, 1])',
+      '[[1/1, -2/1, 1/1, 0/1], [-1/1, 3/1, -3/1, 1/1], [2/1, -4/1, 3/1, -2/1], [-1/1, 2/1, -1/1, 1/1]]',
+    ],
+    ['det([1, 2, 3; 0, 1, 4; 5, 6, 0])', '1/1'],
+    ['lusolve([1, 2, 3; 0, 1, 4; 5, 6, 0], [1; 2; 3])', '[[27/1], [-22/1], [6/1]]'],
+    [
+      'lup([1, 2, 3; 0, 1, 4; 5, 6, 0])',
+      'L: [[1, 0, 0], [0/1, 1, 0], [1/5, 4/5, 1]]\nU: [[5/1, 6/1, 0/1], [0, 1/1, 4/1], [0, 0, -1/5]]\nP: 2,1,0',
+    ],
+    [
+      'lup(sparse([1, 2, 3; 0, 1, 4; 5, 6, 0]))',
+      'L: [[1, 0, 0], [0, 1, 0], [1/5, 4/5, 1]]\nU: [[5/1, 6/1, 0], [0, 1/1, 4/1], [0, 0, -1/5]]\nP: 2,1,0',
+    ],
+    // Complex entries whose magnitudes are rational, or no pivot comparison at all.
+    [
+      'inv([1, 1+i, 0, 0; 0, 1, i, 0; 0, 0, 1, 1-i; 0, 0, 0, 1])',
+      '[[1, -1 - i, -1 + i, -2i], [0, 1, -i, 1 + i], [0, 0, 1, -1 + i], [0, 0, 0, 1]]',
+    ],
+    ['inv([i, 0, 0; 0, 1, 0; 0, 0, 1])', '[[-i, 0, 0], [0, 1, 0], [0, 0, 1]]'],
+    ['det([1, 0, 0; 1+i, 1, 0; 0, 0, 1])', '1'],
+    ['det([i, 1, 0, 0; 1, i, 1, 0; 0, 1, i, 1; 0, 0, 1, i])', '5'],
+    ['expm([0, 0; 3+4i, 0])', '[[1, 0], [3 + 4i, 1]]'],
+  ])('%s → %s', (expression, expected) => {
+    expect(evaluate(expression).result).toBe(expected);
+  });
+
+  it('inverts a 3×3 complex matrix whose pivot magnitude is irrational, on both surfaces', async () => {
+    const response = await runToolContract(calculateTool, {
+      expression: 'inv([1, 0, 0; 1+i, 1, 0; 0, 0, 1])',
+      numericType: 'Fraction',
+    });
+    expect(response.isError).not.toBe(true);
+    expect(response.structuredContent).toMatchObject({
+      result: '[[1, 0, 0], [-1 - i, 1, 0], [0, 0, 1]]',
+      resultType: 'DenseMatrix',
+    });
+    expect(textOf(response)).toContain('Result: [[1, 0, 0], [-1 - i, 1, 0], [0, 0, 1]]');
+  });
+
+  it.each([
+    // |1+i| = √2 against |1|: the pivot swaps rows.
+    ['inv([1, 0, 0; 0, 1, 0; 1+i, 0, 1])', '[[1, 0, 0], [0, 1, 0], [-1 - i, 0, 1]]'],
+    // Two complex candidates, |i| < |1+i|: the pivot swaps rows.
+    ['inv([i, 1, 0; 1+i, 1, 0; 0, 0, 1])', '[[-1, 1, 0], [1 + i, -i, 0], [0, 0, 1]]'],
+    [
+      'inv([1, 0, 0, 0; i, 1, 0, 0; 0, 1+i, 1, 0; 2i, 0, 1-i, 1])',
+      '[[1, 0, 0, 0], [-i, 1, 0, 0], [-1 + i, -1 - i, 1, 0], [-4i, 2, -1 + i, 1]]',
+    ],
+    ['pinv([1, 0, 0; 1+i, 1, 0; 0, 0, 1])', '[[1, 0, 0], [-1 - i, 1, 0], [0, 0, 1]]'],
+    ['lusolve([1, 0, 0; 1+i, 1, 0; 0, 0, 1], [1; 2; 3])', '[[1], [1 - i], [3]]'],
+    ['lusolve(sparse([1, 0, 0; 1+i, 1, 0; 0, 0, 1]), [1; 2; 3])', '[[1], [1 - i], [3/1]]'],
+    /**
+     * Only the larger pivot keeps every step exact: |4+4i| = √32 beats |3+4i| = 5,
+     * and |2+2i| = √8 beats |1+2i| = √5. The smaller one would divide by 25 or 5.
+     */
+    ['lusolve([3+4i, 1; 4+4i, 1], [4+4i; 5+4i])', '[[1], [1]]'],
+    ['lusolve([1+2i, 1; 2+2i, 1], [2+2i; 3+2i])', '[[1], [1]]'],
+    // Equal irrational magnitudes: no swap.
+    ['lup([1+i, 1; 1-i, 2])', 'L: [[1, 0], [-i, 1]]\nU: [[1 + i, 1/1], [0, 2 + i]]\nP: 0,1'],
+    ['expm([0, 0; 1+i, 0])', '[[1, 0], [1 + i, 1]]'],
+    [
+      'eigs([1, 1+i; 0, 2])',
+      '{"values": [1, 2], "eigenvectors": [{"value": 1, "vector": [-1, 0]}, {"value": 2, "vector": [1 + i, 1]}]}',
+    ],
+  ])('%s → %s, comparing irrational magnitudes', (expression, expected) => {
+    expect(evaluate(expression).result).toBe(expected);
+  });
+
+  it('returns an inverse that multiplies back to the identity', () => {
+    for (const matrix of ['[i, 1, 0; 1+i, 1, 0; 0, 0, 1]', '[1, 0, 0; 1+i, 1, 0; 0, 0, 1]']) {
+      expect(evaluate(`inv(${matrix}) * ${matrix}`).result).toBe(
+        '[[1, 0, 0], [0, 1, 0], [0, 0, 1]]',
+      );
+    }
+  });
+
+  it.each([
+    // An entry of the inverse is (1 - 2i)/5, which a 64-bit float pair cannot hold.
+    'inv([1+2i, 0, 0; 0, 1, 0; 0, 0, 1])',
+    // An entry of the inverse is (1 - i)/2: a complex result needs safe-integer parts.
+    'inv([0, 1, 0; 1+i, 0, 0; 0, 0, 1])',
+    'i/3*3',
+    'abs(1+i)',
+  ])('%s still fails with fraction_unsupported', async (expression) => {
+    const response = await runToolContract(calculateTool, { expression, numericType: 'Fraction' });
+    expect(response.structuredContent).toMatchObject({
+      error: { data: { reason: 'fraction_unsupported' } },
+    });
+    expect(textOf(response)).toContain('reason fraction_unsupported');
+  });
+
+  it('keeps the singular-matrix failures', () => {
+    // A column of complex zeros is caught by math.js's own pivot check.
+    expect(failure('inv([0i, 1, 0; 0, 1, 0; 0, 0, 1])')).toMatchObject({
+      reason: 'evaluation_failed',
+      message: expect.stringContaining('determinant is zero'),
+    });
+    expect(failure('inv([1, 2, 3; 2, 4, 6; 1, 1, 1])').reason).toBe('undefined_result');
+  });
+});
+
+/**
+ * Elimination over a complex matrix carries its intermediates as exact complex
+ * rationals, so only an entry of the result can make it fail. Each inverse here
+ * has Gaussian-integer entries, while an intermediate — a pivot reciprocal such as
+ * 1/(3 - i) = (3 + i)/10, or 10^16 + 1 past 2^53 — has no 64-bit float pair.
+ */
+describe('exact complex elimination under Fraction', () => {
+  /**
+   * A 4×4 and an 8×8 Gaussian-integer matrix whose determinant is a unit, with that
+   * determinant, their inverse, and the first column of the identity to solve for.
+   */
+  const unimodular = [
+    [
+      '[1, 0, 2i, 0; 1 - 2i, 1, 2, 2 + 1i; 0, 0, 0, 1; 0, 0, -1, 0]',
+      '1',
+      '[1, 0, 0, 2i; -1 + 2i, 1, -2 - 1i, -2 - 2i; 0, 0, 0, -1; 0, 0, 1, 0]',
+      '[1; 0; 0; 0]',
+    ],
+    [
+      '[0, 1, 0, 1, 0, 1, 0, 0; 4, 0, 0, 0, 0, 8 - 16i, -1i, 8 + 4i; 0, 0, 1, 0, 0, 1 + 1i, 0, 0; 0, 0, 0, 0, 0, 1, 0, 0; 1, 0, 0, 0, 0, 2 - 4i, 0, 2 + 1i; 0, 0, 0, 0, 1, 0, 0, 0; 0, 0, 0, 0, 0, 1 - 4i, 0, 1; 0, 1, 0, 0, 0, 0, 0, 0]',
+      'i',
+      '[0, 0, 0, 4 - 3i, 1, 0, -2 - 1i, 0; 0, 0, 0, 0, 0, 0, 0, 1; 0, 0, 1, -1 - 1i, 0, 0, 0, 0; 1, 0, 0, -1, 0, 0, 0, -1; 0, 0, 0, 0, 0, 1, 0, 0; 0, 0, 0, 1, 0, 0, 0, 0; 0, 1i, 0, 0, -4i, 0, 0, 0; 0, 0, 0, -1 + 4i, 0, 0, 1, 0]',
+      '[1; 0; 0; 0; 0; 0; 0; 0]',
+    ],
+  ] as const;
+
+  it('inverts a unit lower-triangular matrix whose pivot reciprocal is not dyadic, on both surfaces', async () => {
+    const response = await runToolContract(calculateTool, {
+      expression: 'inv([1, 0, 0; 0, 1, 0; 0, 3-i, 1])',
+      numericType: 'Fraction',
+    });
+    expect(response.isError).not.toBe(true);
+    expect(response.structuredContent).toMatchObject({
+      result: '[[1, 0, 0], [0, 1, 0], [0, -3 + i, 1]]',
+      resultType: 'DenseMatrix',
+    });
+    expect(textOf(response)).toContain('Result: [[1, 0, 0], [0, 1, 0], [0, -3 + i, 1]]');
+  });
+
+  it.each(unimodular)('inverts %s exactly', (matrix, determinant, inverse, e1) => {
+    expect(evaluate(`deepEqual(inv(${matrix}), ${inverse})`).result).toBe('true');
+    expect(evaluate(`deepEqual(pinv(${matrix}), ${inverse})`).result).toBe('true');
+    expect(evaluate(`deepEqual(lusolve(${matrix}, ${e1}), column(${inverse}, 1))`).result).toBe(
+      'true',
+    );
+    expect(evaluate(`det(${matrix})`).result).toBe(determinant);
+  });
+
+  it.each([
+    // |67108863 + 67108865i|² = 2^53 + 2 just beats |67108864 + 67108864i|² = 2^53.
+    ['lusolve([67108864 + 67108864i, 1; 67108863 + 67108865i, 0], [1; 0])', '[[0], [1]]'],
+    ['lusolve([1, 0, 0; 0, 1, 0; 0, 3-i, 1], [1; 2; 3])', '[[1], [2], [-3 + 2i]]'],
+    // (10^8 + i)(10^8 - i) = 10^16 + 1, past 2^53, before the 10^16 cancels.
+    ['det([10^8+i, 10^8+0i; 10^8+0i, 10^8-i])', '1'],
+    [
+      'inv([10^8+i, 10^8+0i; 10^8+0i, 10^8-i])',
+      '[[100000000 - i, -100000000], [-100000000, 100000000 + i]]',
+    ],
+    // A³ = 0, so exp(A) = I + A + A²/2; the Padé pivots and coefficients are not dyadic.
+    ['expm([0, 0, 0; 1+i, 0, 0; 2, 1-i, 0])', '[[1, 0, 0], [1 + i, 1, 0], [3, 1 - i, 1]]'],
+    // A²[3][1] = 2 · 1 sums only real entries, and still meets a Padé coefficient exactly.
+    [
+      'expm([0, 0, 0, 0; 0, 0, 0, 0; i, 1, 0, 0; 0, 0, 2, 0])',
+      '[[1, 0, 0, 0], [0, 1, 0, 0], [i, 1, 1, 0], [i, 1, 2, 1]]',
+    ],
+  ])('%s → %s', (expression, expected) => {
+    expect(evaluate(expression).result).toBe(expected);
+  });
+
+  it.each([
+    // Exact elimination finishes; an entry of the result is non-dyadic: (1 - 2i)/5, (3 + i)/10.
+    'inv([1+2i, 0, 0; 0, 1, 0; 0, 0, 1])',
+    'lup([1, 0, 0; 0, 1, 0; 0, 3-i, 1])',
+    'lusolve([3-i, 0; 0, 1], [1; 1])',
+  ])('%s fails with fraction_unsupported on the result entry', (expression) => {
+    expect(failure(expression).reason).toBe('fraction_unsupported');
+  });
+
+  it.each([
+    // Not nilpotent: exp(A) is irrational.
+    'expm([10^6+i, 2; 3, 4-i])',
+    // Nilpotent, but A³ ≠ 0: math.js's 64-bit Padé coefficients leave a residue at A³.
+    'expm([0, 0, 0, 0; 2i, 0, 0, 0; 0, 2i, 0, 0; 0, 0, 3i, 0])',
+  ])('%s, a complex matrix whose cube is not zero, fails before squaring exactly', (expression) => {
+    const { reason, cpuMs } = failure(expression);
+    expect(reason).toBe('fraction_unsupported');
+    expect(cpuMs).toBeLessThan(500);
+  });
+
+  it('refuses a complex expm argument past 32×32 before exact work, and takes one at 32×32', () => {
+    // The same shape at 33×33 is nilpotent and would be exact; the cap refuses it first.
+    const big = failure('expm(subset(zeros(33, 33), index(2, 1), 1+i))');
+    expect(big.reason).toBe('fraction_unsupported');
+    expect(big.cpuMs).toBeLessThan(500);
+    // A strictly lower-triangular 32×32 matrix with one complex entry: A² = 0.
+    const atCap = evaluate('expm(subset(zeros(32, 32), index(2, 1), 1+i))');
+    expect(atCap.result).toContain('1 + i');
+  });
+
+  it('reports a singular complex matrix as singular', () => {
+    // Row 2 is i · row 1, which elimination cancels to exact zeros.
+    expect(failure('inv([1, i, 0; i, -1, 0; 0, 0, 1])')).toMatchObject({
+      reason: 'evaluation_failed',
+      message: expect.stringContaining('determinant is zero'),
+    });
+    expect(failure('lusolve([1, i; i, -1], [1; 2])')).toMatchObject({
+      reason: 'evaluation_failed',
+      message: expect.stringContaining('singular'),
+    });
+    expect(evaluate('det([1, i, 0; i, -1, 0; 0, 0, 1])').result).toBe('0');
+    expect(failure('inv([1, i; i, -1])').reason).toBe('undefined_result');
   });
 });
 
