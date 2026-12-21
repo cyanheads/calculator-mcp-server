@@ -4,7 +4,7 @@ All notable changes to this project. Each entry links to its full per-version fi
 
 ## [0.7.1](changelog/0.7.x/0.7.1.md) — 2026-12-20
 
-Fraction mode computes `inv`, `pinv`, `det`, `lup` and `lusolve` of complex matrices with exact intermediates again, and complex `expm` is exact when A³ is zero.
+Fraction mode computes `inv`, `pinv`, `det`, `lup` and `lusolve` of complex matrices up to 32×32 with exact intermediates again, and complex `expm` is exact when A³ is zero.
 
 ## [0.7.0](changelog/0.7.x/0.7.0.md) — 2026-12-20 · ⚠️ Breaking
 
