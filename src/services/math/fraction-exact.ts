@@ -20,8 +20,9 @@
  * Fraction mode holds a Complex as two 64-bit floats, so complex values are kept
  * exact here too: arithmetic, magnitudes, and norms check each result by cross
  * multiplication (`installComplexArithmetic`); `inv`, `pinv`, `det`, `lup`, and
- * `lusolve`, and `expm` of a matrix whose cube is zero, eliminate over exact
- * complex rationals and check only their results (`installExactElimination`);
+ * `lusolve` of a matrix up to 32×32, and `expm` of one whose cube is zero,
+ * eliminate over exact complex rationals and check only their results
+ * (`installExactElimination`);
  * complex powers and roots are verified against Gaussian integers
  * (`installExactComplex`).
  * @module services/math/fraction-exact
@@ -992,8 +993,14 @@ const lazyFactory = mathFactory as unknown as (
   meta?: unknown,
 ) => unknown;
 
-/** Largest complex `expm` argument (rows of a square matrix) the exact path takes; larger ones fail before any exact work. */
-export const EXACT_COMPLEX_EXPM_MAX_SIZE = 32;
+/**
+ * Most rows or columns of a matrix whose elimination holds exact values. Exact
+ * complex rationals cost an order of magnitude more time and memory than a float
+ * pair, so past this a call keeps the float-pair check on each step (a 1000×1000
+ * inverse held exactly passes 4 GB within a 30-second timeout), and a complex
+ * `expm` argument fails before any exact work.
+ */
+const EXACT_COMPLEX_MAX_SIZE = 32;
 
 /**
  * The linear-algebra functions that eliminate over complex rationals, each with
@@ -1029,8 +1036,10 @@ const HELD_SCALARS = [
  * there even when every entry of the result has one. These functions run on
  * scalar functions that compute a complex result exactly and hold it (see
  * {@link heldParts}), and settle each entry of their result on return: a float
- * pair holds it, or the call fails with `fraction_unsupported`. Real Fraction
- * arguments reach math.js's own signatures, as before.
+ * pair holds it, or the call fails with `fraction_unsupported`. A matrix past
+ * {@link EXACT_COMPLEX_MAX_SIZE} on a side holds nothing: each step needs a float
+ * pair, as in the instance's own arithmetic. Real Fraction arguments reach
+ * math.js's own signatures, as before.
  *
  * Running math.js's own algorithms keeps their pivot choices, so a result's row
  * order and entry types do not depend on whether an intermediate needed holding.
@@ -1091,6 +1100,15 @@ function installExactElimination(
     subtractScalar: held(subtract)(deps.subtractScalar),
     unaryMinus: ofComplex((z) => exact.hold(exact.negate(exact.rational(z))))(deps.unaryMinus),
   });
+  /** Whether a call's first argument is within {@link EXACT_COMPLEX_MAX_SIZE} on a side; a scalar or lusolve's `{ L, U, p }` holds at most a vector. */
+  const withinExactSize = (x: unknown): boolean => {
+    if (isMatrix(x)) return x.size().every((side) => side <= EXACT_COMPLEX_MAX_SIZE);
+    if (!Array.isArray(x)) return true;
+    return (
+      x.length <= EXACT_COMPLEX_MAX_SIZE &&
+      x.every((row) => !Array.isArray(row) || row.length <= EXACT_COMPLEX_MAX_SIZE)
+    );
+  };
 
   /** Settle every held entry of a result in place: a Complex, a collection, or lup's `{ L, U, p }`. */
   const settle = (value: unknown): unknown => {
@@ -1131,10 +1149,10 @@ function installExactElimination(
     const [rows, columns] = A.size();
     const entries = A.toArray() as unknown[][];
     if (rows !== columns || !entries.some((row) => row.some(isComplex))) return A;
-    if ((rows ?? 0) > EXACT_COMPLEX_EXPM_MAX_SIZE) {
+    if ((rows ?? 0) > EXACT_COMPLEX_MAX_SIZE) {
       throw new FractionResultError(
         'fraction_unsupported',
-        `expm of a complex matrix is exact only up to ${EXACT_COMPLEX_EXPM_MAX_SIZE}×${EXACT_COMPLEX_EXPM_MAX_SIZE}.`,
+        `expm of a complex matrix is exact only up to ${EXACT_COMPLEX_MAX_SIZE}×${EXACT_COMPLEX_MAX_SIZE}.`,
       );
     }
     const exactEntries = entries.map((row) => row.map(operand));
@@ -1148,13 +1166,20 @@ function installExactElimination(
     }
     return A.map((entry: unknown) => exact.hold(operand(entry) as ComplexRational));
   };
-  /** `fn` with its result settled, and for `expm` its argument prepared. */
-  const settled = (fn: TypedFunction, name: string) => {
+  /**
+   * `holding`, its result settled, for an argument within the size limit, and
+   * `plain` past it; for `expm`, its argument prepared first. Both are built from
+   * the same factories, so they share their signatures.
+   */
+  const settled = (name: string, holding: TypedFunction, plain: TypedFunction) => {
     const signatures: Record<string, Impl> = {};
-    for (const [signature, impl] of Object.entries(fn.signatures)) {
-      const call = impl as (...args: unknown[]) => unknown;
-      signatures[signature] = (...args: unknown[]) =>
-        settle(call(...(name === 'expm' ? (args as Matrix[]).map(expmArgument) : args)));
+    for (const [signature, impl] of Object.entries(holding.signatures)) {
+      const holdingCall = impl as (...args: unknown[]) => unknown;
+      const plainCall = plain.signatures[signature] as (...args: unknown[]) => unknown;
+      signatures[signature] = (...args: unknown[]) => {
+        const input = name === 'expm' ? (args as Matrix[]).map(expmArgument) : args;
+        return withinExactSize(args[0]) ? settle(holdingCall(...input)) : plainCall(...input);
+      };
     }
     return typed(name, signatures);
   };
@@ -1171,9 +1196,13 @@ function installExactElimination(
       name,
       dependencies,
       (deps) => {
-        const scope: Record<string, unknown> = { ...deps, ...heldScalars(deps) };
-        for (const factory of chain) scope[factory.fn] = factory(pick(scope, factory.dependencies));
-        return settled(scope[name] as TypedFunction, name);
+        const build = (scalars: Record<string, unknown>) => {
+          const scope: Record<string, unknown> = { ...deps, ...scalars };
+          for (const factory of chain)
+            scope[factory.fn] = factory(pick(scope, factory.dependencies));
+          return scope[name] as TypedFunction;
+        };
+        return settled(name, build(heldScalars(deps)), build({ abs: ranking(deps.abs) }));
       },
       chain.at(-1)?.meta,
     );

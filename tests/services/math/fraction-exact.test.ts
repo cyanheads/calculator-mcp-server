@@ -879,6 +879,20 @@ describe('exact complex elimination under Fraction', () => {
     expect(atCap.result).toContain('1 + i');
   });
 
+  it('checks each step of an elimination past 32×32 instead of holding it exactly', () => {
+    // The pivot reciprocal 1/(3 - i) = (3 + i)/10 is held at 32×32 and fails at 33×33.
+    expect(evaluate('inv(subset(identity(32), index(3, 2), 3-i))[3, 2]').result).toBe('-3 + i');
+    expect(failure('inv(subset(identity(33), index(3, 2), 3-i))').reason).toBe(
+      'fraction_unsupported',
+    );
+    // An irrational pivot magnitude still compares: |1+i| = √2 against |1|.
+    expect(evaluate('inv(subset(identity(40), index(3, 2), 1+i))[3, 2]').result).toBe('-1 - i');
+    // Held, this one runs 16 million exact steps; checked, it fails at its second pivot, -(2 + i)/5.
+    const large = failure('inv(identity(200) + i*ones(200, 200))');
+    expect(large.reason).toBe('fraction_unsupported');
+    expect(large.cpuMs).toBeLessThan(500);
+  });
+
   it('reports a singular complex matrix as singular', () => {
     // Row 2 is i · row 1, which elimination cancels to exact zeros.
     expect(failure('inv([1, i, 0; i, -1, 0; 0, 0, 1])')).toMatchObject({
