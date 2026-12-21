@@ -3,6 +3,8 @@
 /.claude/
 /.agents/
 /.gemini/
+/.vitest/
+/.tsbuildinfo*
 /node_modules/.vitest-cache/
 /framework-skills/
 /logs/

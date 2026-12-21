@@ -7,17 +7,9 @@
       "tsc-alias",
       "@cyanheads/mcp-ts-core",
       "depcheck",
-      "@socketsecurity/bun-security-scanner",
-      "bun",
-      "clipboardy",
-      "execa",
-      "js-yaml"
+      "@socketsecurity/bun-security-scanner"
     ],
-    "ignorePatterns": [
-      "scripts/devdocs.ts",
-      "scripts/fetch-openapi-spec.ts",
-      "scripts/update-coverage.ts"
-    ]
+    "ignorePatterns": []
   },
   "outdated": {
     "allowlist": []
