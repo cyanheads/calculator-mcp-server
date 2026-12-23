@@ -31,6 +31,7 @@ describe('a matrix to an integer power', () => {
 
   it.each([
     ['number', '[1, 2; 3, 4]^2', '[[7, 10], [15, 22]]'],
+    ['number', '[1, 2; 3, 4].toArray()^2', '[[7, 10], [15, 22]]'],
     ['number', '[1, 2; 3, 4]^0', '[[1, 0], [0, 1]]'],
     ['number', '[1, 2; 3, 4]^(-1)', '[[-2, 1], [1.5, -0.5]]'],
     ['number', '[1, 1; 0, 1]^(2^31 - 1)', '[[1, 2147483647], [0, 1]]'],
@@ -46,6 +47,8 @@ describe('a matrix to an integer power', () => {
     ['number', '[1, 2, 3; 3, 4, 5]^2', 'evaluation_failed', 'A must be square'],
     ['number', '[1, 2; 3, 4]^(2^31)', 'undefined_result', 'non-finite'],
     ['BigNumber', '[1, 2; 3, 4]^(-0.5)', 'evaluation_failed', 'b must be an integer'],
+    // An exponent of 10^15 digits.
+    ['BigNumber', '[1, 1; 0, 1]^bignumber("1e999999999999999")', 'result_too_large', 'pow()'],
   ] as const)('%s: %s fails', (numericType, expression, reason, message) => {
     const error = failure(expression, numericType);
     expect(error.reason).toBe(reason);
@@ -64,6 +67,8 @@ describe('a literal power of a matrix of plain numbers under Fraction', () => {
       '[[36028797555834881/1, 36028797287399424/1], [36028797824270340/1, 36028797555834881/1]]',
     ],
     ['[number(134217729),0;number(1),1/2]^2', '[[18014398777917441/1, 0/1], [268435459/2, 1/4]]'],
+    // Each product a·a and a·(a − 1) is below 2^53 for a = 94906265, and their sum is not.
+    ['mod((number([94906265,94906265;94906264,94906264])^2)[1,1], 10)', '5/1'],
   ])('%s → %s without rounding', (expression, expected) => {
     expect(evaluate(expression).result).toBe(expected);
   });
@@ -71,6 +76,8 @@ describe('a literal power of a matrix of plain numbers under Fraction', () => {
   it.each([
     ['ones(2,2)^3', '[[4, 4], [4, 4]]'],
     ['number([1,1;0,1])^(2^32+1)', '[[1, 4294967297], [0, 1]]'],
+    // The inverse holds a Fraction, and the whole entries are numbers again.
+    ['number([2,0;0,1])^(-2)', '[[1/4, 0], [0, 1]]'],
     // Rounded floats keep the float product.
     ['round(number([1.5,0;0,1])^2)', '[[2, 0], [0, 1]]'],
   ])('%s → %s in plain numbers', (expression, expected) => {

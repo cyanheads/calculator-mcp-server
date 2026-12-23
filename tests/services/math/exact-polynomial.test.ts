@@ -53,6 +53,8 @@ describe('polynomialRoot under Fraction with whole roots', () => {
     ['map(polynomialRoot(number(-6), number(3)), typeOf)', '["number"]'],
     // A float with no Fraction value keeps math.js's float arithmetic.
     ['floor(polynomialRoot(-pi, number(1))[1])', '3'],
+    // A root that a Complex computed from one goes into is a rounded number.
+    ['round(polynomialRoot(i*pi, i))', '[-3]'],
   ])('%s → %s', (expression, result) => {
     expect(evaluate(expression).result).toBe(result);
   });
@@ -70,8 +72,11 @@ describe('polynomialRoot under Fraction with whole roots', () => {
     ['polynomialRoot(-2, 0, 1)', 'fraction_unsupported'],
     ['polynomialRoot(-8, 0, 0, 1)', 'fraction_unsupported'],
     ['polynomialRoot(i, 0, 1)', 'fraction_unsupported'],
+    // The discriminant −4 − 4i has an irrational magnitude.
+    ['polynomialRoot(1+i, 0, 1)', 'fraction_unsupported'],
     ['polynomialRoot(-i, 0, 0, 1)', 'fraction_unsupported'],
     ['polynomialRoot(pi, 1)', 'fraction_unsupported'],
+    ['polynomialRoot(i*pi, i)', 'fraction_unsupported'],
     ['polynomialRoot(sqrt(number(1803)), 1)', 'fraction_unsupported'],
     ['polynomialRoot(bignumber("0.1"), 1)', 'fraction_unsupported'],
   ])('%s fails with %s', (expression, reason) => {
@@ -121,9 +126,10 @@ describe('polynomialRoot under Fraction with rational roots', () => {
     ['polynomialRoot(1/4, 0, 1)*2', '[i, -i]'],
     ['polynomialRoot(5/4, -1, 1)*2', '[1 + 2i, 1 - 2i]'],
     ['polynomialRoot(i/2, 1)*2', '[-i]'],
-    // (x − 1)(x − i)(x − 2i), and (x − i)²(x − 1).
-    ['sum(polynomialRoot(2, -2+3i, -1-3i, 1))', '1 + 3i'],
-    ['prod(polynomialRoot(2, -2+3i, -1-3i, 1))', '-2'],
+    // Three distinct roots come in the order number mode gives them.
+    ['polynomialRoot(2, -2+3i, -1-3i, 1)', '[i, 1, 2i]'],
+    ['polynomialRoot(33-9i, -7, -3+i, 1)', '[-3, 3 - 2i, 3 + i]'],
+    // (x − i)²(x − 1), and (x − i)³.
     ['polynomialRoot(1, -1+2i, -1-2i, 1)', '[1, i]'],
     ['polynomialRoot(i, -3, -3i, 1)', '[i]'],
     // -10^9·x·(x − 2i)·(x − 10^-9), two of whose roots math.js finds to one digit or less.

@@ -396,6 +396,10 @@ describe('roots of an exact complex value', () => {
     ['nthRoots(-1/4 + 0i, 2)*2', '[i, -i]'],
     ['nthRoots((1+0i)/16, 4)*2', '[1, i, -1, -i]'],
     ['map([i/2, -1/4 + 0i], sqrt)*2', '[1 + i, i]'],
+    ['cbrt(8+0i, false)', '2'],
+    ['cbrt(0i, true)', '[0, 0, 0]'],
+    ['sqrt(0i)', '0'],
+    ['nthRoots(0i, 3)', '[0]'],
   ])('%s → %s', (expression, expected) => {
     expect(evaluate(expression).result).toBe(expected);
   });
@@ -407,6 +411,8 @@ describe('roots of an exact complex value', () => {
     // Its 64-bit root is 1/2 exactly; the value is not a square.
     'sqrt((9007199254740991/9007199254740992 + 0i)/4)*2',
     '(i/2)^(1/10^30)',
+    // Two of the three cube roots of 8 have an irrational part.
+    'floor(cbrt(8+0i, true))',
   ])('%s, with no exact float pair, fails with fraction_unsupported', (expression) => {
     expect(failure(expression).reason).toBe('fraction_unsupported');
   });

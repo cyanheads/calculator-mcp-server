@@ -79,6 +79,14 @@ describe('pinv under Fraction', () => {
     expect(evaluate(expression).result).toBe(expected);
   });
 
+  it('checks each step of a complex matrix past 32×32 instead of computing it exactly', () => {
+    // [3 + i, 3; 3, 3 - i] has determinant 1; its pivot reciprocal (3 - i)/10 has no float pair.
+    const padded = (rows: number) => `pinv(resize([3+i, 3; 3, 3-i], [${rows}, 2]))[1, 1]`;
+    expect(evaluate(padded(32)).result).toBe('3 - i');
+    expect(failure(padded(33)).reason).toBe('fraction_unsupported');
+    expect(evaluate('pinv(resize([[2i]], [33, 1]))[1, 1] * 2').result).toBe('-i');
+  });
+
   it('keeps sparse storage', () => {
     expect(evaluate('typeOf(pinv(sparse([1, 1; 1, 1])))').result).toBe('"SparseMatrix"');
     expect(evaluate('pinv(sparse([1, 1; 1, 1]))[2, 1]').result).toBe('1/4');

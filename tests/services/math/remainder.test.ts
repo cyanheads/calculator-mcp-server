@@ -51,6 +51,8 @@ describe('mod with a large quotient', () => {
     ['mod(bigint(10^15), 0.3)', '0.1'],
     ['mod(bigint(1281727831124), 2.5)', '1.5'],
     ['mod(1281727831124.5, bigint(3))', '2.5'],
+    // 10^17 + 1, which no float holds, is 6 modulo 7.
+    ['mod(bigint(10^17) + bigint(1), 7)', '6'],
   ])('takes %s exactly under number', (expression, result) => {
     expect(remainder(expression, 'number')).toBe(result);
   });

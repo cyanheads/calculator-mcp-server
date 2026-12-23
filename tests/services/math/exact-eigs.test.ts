@@ -111,6 +111,12 @@ describe('exact eigenvalues under Fraction (#63)', () => {
     ['max(abs(eigenvalues(ones(40,40))[1:39]))', '0'],
     ['eigenvalues([10^400,0;0,1])[2] == 10^400', 'true'],
     ['eigenvalues([2^53+1,0;0,1])', '[1, 9007199254740993/1]'],
+    // (a + 1)·I + a·P for the swap P has the eigenvalues 1 and 2a + 1, here for an a past 2^60.
+    ['eigenvalues([10^30+1,10^30;10^30,10^30+1])', '[1, 2000000000000000000000000000001/1]'],
+    // 17 and 67108837 are the first small and the first large prime a spectrum is reduced modulo.
+    ['eigenvalues([0,1;-2/17^2,3/17])', '[1/17, 2/17]'],
+    ['eigenvalues([0,1;-2/67108837^2,3/67108837])', '[1/67108837, 2/67108837]'],
+    ['size(eigs([1/67108837,1;0,1/67108837]).eigenvectors)', '[1]'],
     // Entries of other numeric types.
     ['eigenvalues(ones(2,2) + identity(2))', '[1, 3]'],
     ['eigenvalues([number(4),1;2,3])', '[2, 5]'],
@@ -126,6 +132,8 @@ describe('exact eigenvalues under Fraction (#63)', () => {
     // The vector [1, 0] of the eigenvalue 1/3, beside it.
     ['sum(eigs([1/3,0;0,bignumber(2)]).eigenvectors[1].vector) + 1/3', '4/3'],
     ['round(eigenvalues([pi,0;0,1]))', '[1, 3]'],
+    // The sum of the floats 0.1 and 0.2 lies between two floats.
+    ['round(eigenvalues(number([0.1,0.2;0.2,0.1]))*number(10))', '[-1, 3]'],
     ['eigs([4,1;2,3], 1e-6).values', '[2, 5]'],
     ['eigs([4,1;2,3], number(1e-6)).values', '[2, 5]'],
     ['eigs([4,1;2,3], {eigenvectors: false, precision: 1e-3})', '{"values": [2, 5]}'],
@@ -152,8 +160,17 @@ describe('exact eigenvalues under Fraction (#63)', () => {
     'round(eigenvalues([0,0,2;1,0,0;0,1,0]))',
     'round(eigs([0,-1;1,-1]).values)',
     'eigenvalues([pi,0;0,1])',
+    // The floats 0.7 and 0.3 add up to 1 − 2^-54, whose nearest float is 1.
+    'eigenvalues(number([0.7,0.3;0.3,0.7]))[2]',
+    // As an integer this entry would not fit in memory.
+    'eigenvalues([bignumber("1e9000000000000000"),0;0,1])[1]',
   ])('%s fails with fraction_unsupported', (expression) => {
     expect(failure(expression).reason).toBe('fraction_unsupported');
+  });
+
+  it('fails as undefined on an entry that is not finite', () => {
+    expect(failure('eigenvalues([Infinity,0;0,1])').reason).toBe('undefined_result');
+    expect(failure('eigenvalues([bignumber(Infinity),0;0,1])').reason).toBe('undefined_result');
   });
 
   it('returns exact eigenvalues on both surfaces', async () => {

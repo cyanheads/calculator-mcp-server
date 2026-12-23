@@ -194,6 +194,10 @@ describe('exact complex elimination under Fraction', () => {
       'inv([10^8+i, 10^8+0i; 10^8+0i, 10^8-i])',
       '[[100000000 - i, -100000000], [-100000000, 100000000 + i]]',
     ],
+    // A pivot of (3+4i)/3, whose magnitude 5/3 no float holds, is compared with 1.
+    ['lusolve([3, -3-4i, 0; 1, 0, 1; 0, 1, 0], [-4i; 2; 1])', '[[1], [1], [1]]'],
+    // A BigNumber beside held values: (3 - i)·(3·1 - 1·1) - 1.
+    ['det([3-i, 1, 0; 1, bignumber(3), 1; 0, 1, 1])', '5 - 2i'],
     // A³ = 0, so exp(A) = I + A + A²/2; the Padé pivots and coefficients are not dyadic.
     ['expm([0, 0, 0; 1+i, 0, 0; 2, 1-i, 0])', '[[1, 0, 0], [1 + i, 1, 0], [3, 1 - i, 1]]'],
     // A²[3][1] = 2 · 1 sums only real entries, and still meets a Padé coefficient exactly.
@@ -271,6 +275,8 @@ describe('elimination of plain numbers under Fraction', () => {
     // Thirds cancel exactly on the way to whole results.
     ['lusolve(number([3,1;1,3]), number([4;4]))', '[[1], [1]]'],
     ['lusolve(sparse(number([3,1;1,3])), number([4;4]))', '[[1], [1]]'],
+    // The decomposition holds 1/3 and 8/3.
+    ['lusolve(lup(number([3,1;1,3])), number([4;4]))', '[[1/1], [1/1]]'],
     ['det(ones(12,12)+identity(12))', '13'],
     ['det(ones(40,40)+identity(40))', '41'],
     ['inv(subset(identity(40), index(1,1), number(3)))[2,2]', '1'],
@@ -305,6 +311,8 @@ describe('elimination of plain numbers under Fraction', () => {
         message: expect.stringContaining('determinant is zero'),
       });
     }
+    // A scalar is divided into 1.
+    expect(failure('inv(number(0))').reason).toBe('undefined_result');
   });
 
   it('returns the exact determinant on both surfaces', async () => {
