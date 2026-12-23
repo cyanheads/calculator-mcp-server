@@ -19,6 +19,8 @@ import {
   complexRationals,
   exactPart,
   type Gaussian,
+  type Provenance,
+  provenanceOf,
   scaled,
 } from './complex-rational.js';
 import { absolute, bitLength, exactIntegerRoot } from './exact-integers.js';
@@ -51,7 +53,7 @@ export function exactPolynomialRoot(math: MathJsInstance): MathJsInstance['polyn
   const floatRoots = math.polynomialRoot as unknown as TypedFunction;
   const ComplexType = (math as unknown as { Complex: ComplexClass }).Complex;
   const FractionType = (math as unknown as { Fraction: FractionClass }).Fraction;
-  const { verified } = complexRationals(math);
+  const { roundedValue, verified } = complexRationals(math);
   const { ofReal } = exactScalars(math);
 
   /** A coefficient as a Gaussian integer over a denominator, if it has an exact value. */
@@ -75,9 +77,13 @@ export function exactPolynomialRoot(math: MathJsInstance): MathJsInstance['polyn
    * The roots as values. When all are real, or one is a Fraction, a whole real root is a
    * number, which divides, compares, and adds as in number mode. Beside other roots that
    * are not real it is a Complex, the type math.js gives it, unless `asNumbers` says
-   * otherwise.
+   * otherwise. A root that is not whole keeps the `provenance` of the coefficients.
    */
-  const settle = (roots: readonly Quotient[], asNumbers: boolean): unknown[] => {
+  const settle = (
+    roots: readonly Quotient[],
+    asNumbers: boolean,
+    provenance: Provenance,
+  ): unknown[] => {
     const values = roots.map(([n, [c, d]]): [re: Fraction, im: Fraction] => {
       const [re, im] = times(n, [c, -d]);
       const square = c * c + d * d;
@@ -90,8 +96,8 @@ export function exactPolynomialRoot(math: MathJsInstance): MathJsInstance['polyn
       values.every(isReal) ||
       values.some((value) => isReal(value) && !isWhole(value[0]));
     return values.map(([re, im]) => {
-      if (im.n !== 0n) return verified(exactPart(re), exactPart(im));
-      if (!isWhole(re)) return re;
+      if (im.n !== 0n) return verified(exactPart(re), exactPart(im), provenance);
+      if (!isWhole(re)) return provenance === 'exact' ? re : roundedValue(re.s * re.n, re.d);
       return numbers ? re.valueOf() : verified(re.valueOf(), 0);
     });
   };
@@ -121,11 +127,12 @@ export function exactPolynomialRoot(math: MathJsInstance): MathJsInstance['polyn
       Gaussian?,
     ];
     const plain = given.every((x) => typeof x === 'number' || typeof x === 'bigint');
-    if (!b) return settle([[multiple(-1n, d), c]], plain);
-    if (!a) return settle(quadraticRoots(d, c, b), plain);
+    const provenance = provenanceOf(...given.filter(isComplex));
+    if (!b) return settle([[multiple(-1n, d), c]], plain, provenance);
+    if (!a) return settle(quadraticRoots(d, c, b), plain, provenance);
     const roots = cubicRoots([d, c, b, a], approximate);
     // math.js turns the real ones of three distinct roots into numbers.
-    return settle(roots, plain || roots.length === 3);
+    return settle(roots, plain || roots.length === 3, provenance);
   };
   const scalar = 'number | bigint | Complex | Fraction | BigNumber';
   return (math.typed as unknown as Typed)('polynomialRoot', {

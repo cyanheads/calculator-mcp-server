@@ -7,7 +7,7 @@
  */
 
 import type { BigNumber, Complex, MathJsInstance } from 'mathjs';
-import { checkedPart, complexRationals, inexactComplex } from './complex-rational.js';
+import { checkedPart, complexRationals, inexactComplex, provenanceOf } from './complex-rational.js';
 import { dyadicOf } from './dyadic-power.js';
 import type { Impl } from './mathjs-internals.js';
 
@@ -47,7 +47,7 @@ export function exactRoundingSignatures(
     const one = 1n << shift;
     const part = (n: bigint) =>
       count < 0 ? checkedPart(rule(n, one * ten) * ten, 1n) : checkedPart(rule(n * ten, one), ten);
-    return verified(part(re), part(im));
+    return verified(part(re), part(im), provenanceOf(z));
   };
   return (signatures) =>
     // math.js builds a helper of the same name for numbers alone.

@@ -10,6 +10,7 @@ import {
   type ComplexRationals,
   checkedPart,
   heldParts,
+  provenanceOf,
   scaled,
 } from './complex-rational.js';
 import type { ComplexClass } from './mathjs-internals.js';
@@ -28,8 +29,10 @@ function exactResult(
   const b = scaled(x.im, scale);
   const c = scaled(y.re, scale);
   const d = scaled(y.im, scale);
+  // An operand such as `pi` in `i·pi` is exact as a float only.
+  const provenance = provenanceOf(x, y);
   const pair = (re: bigint, im: bigint, den: bigint) =>
-    verified(checkedPart(re, den), checkedPart(im, den));
+    verified(checkedPart(re, den), checkedPart(im, den), provenance);
   switch (op) {
     case 'add':
       return pair(a + c, b + d, scale);

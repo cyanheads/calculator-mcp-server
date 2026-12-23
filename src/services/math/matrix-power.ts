@@ -17,6 +17,7 @@ import {
 import { bitLength } from './exact-integers.js';
 import { FractionResultError } from './fraction-failure.js';
 import type { Impl, Typed, TypedFunction } from './mathjs-internals.js';
+import { numberArithmetic, numberUse } from './number-arithmetic.js';
 import { assertDigits, MAX_STRING_LENGTH } from './size-guard.js';
 
 type Rows = unknown[][];
@@ -69,9 +70,14 @@ function assertProductDigits(x: Rows, y: Rows): void {
  * The `pow` signatures that raise a matrix to a whole-number exponent of any size,
  * held as a number, a BigNumber, or the Fraction every literal is read as under
  * numericType "Fraction". Each product goes through the instance's own `multiply`, so
- * `A^2` is what `A * A` returns.
+ * `A^2` is what `A * A` returns, except on a Fraction instance (`exactLiterals`): there a
+ * literal exponent keeps the plain numbers of `ones` or `identity` exact, which
+ * `multiply` rounds past 2^53.
  */
-export function matrixPowerSignatures(math: MathJsInstance): Record<string, Impl> {
+export function matrixPowerSignatures(
+  math: MathJsInstance,
+  exactLiterals = false,
+): Record<string, Impl> {
   const namespace = math as unknown as Record<string, TypedFunction>;
   const { signatures } = namespace.pow as TypedFunction;
   const original = signatures['Array,number'] as (x: Rows, y: number) => Rows;
@@ -94,7 +100,7 @@ export function matrixPowerSignatures(math: MathJsInstance): Record<string, Impl
       );
     }
   };
-  const power = (x: Rows, exponent: bigint): Rows => {
+  const power = (x: Rows, exponent: bigint, multiply = product): Rows => {
     // math.js's zeroth power multiplies nothing: it checks the shape and returns the identity.
     const identity = original(x, 0);
     if (exponent === 0n) return identity;
@@ -102,18 +108,27 @@ export function matrixPowerSignatures(math: MathJsInstance): Record<string, Impl
     let result: Rows | undefined;
     let rest = exponent < 0n ? -exponent : exponent;
     for (;;) {
-      if (rest & 1n) result = result ? product(square, result) : square;
+      if (rest & 1n) result = result ? multiply(square, result) : square;
       rest >>= 1n;
       if (rest === 0n) return result as Rows;
-      square = product(square, square);
+      square = multiply(square, square);
     }
+  };
+
+  const { matrixProduct, withNumbers } = numberArithmetic(math);
+  const exactProduct = matrixProduct(product);
+  const exactPower = (x: Rows, exponent: bigint): Rows => {
+    const result = power(x, exponent, exactProduct);
+    // Whole results of plain numbers alone are plain numbers again.
+    return numberUse(x).exact ? result : withNumbers(result);
   };
 
   const powers: Record<string, Impl> = {};
   for (const type of ['number', 'BigNumber', 'Fraction']) {
-    powers[`Array,${type}`] = (x: Rows, y: Exponent) => power(x, wholeExponent(y));
+    const raise = exactLiterals && type === 'Fraction' ? exactPower : power;
+    powers[`Array,${type}`] = (x: Rows, y: Exponent) => raise(x, wholeExponent(y));
     powers[`Matrix,${type}`] = (x: Matrix, y: Exponent) =>
-      math.matrix(power(x.valueOf() as Rows, wholeExponent(y)) as never);
+      math.matrix(raise(x.valueOf() as Rows, wholeExponent(y)) as never);
   }
   return powers;
 }

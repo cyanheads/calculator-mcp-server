@@ -155,6 +155,47 @@ describe('the real quantities of a complex value', () => {
   });
 });
 
+describe('a complex value computed from a rounded float', () => {
+  // π as a float is 884279719003555/2^48, which no result may give as an exact value.
+  it.each([
+    'im(i*pi)',
+    're(pi+i)',
+    'abs(i*pi)',
+    'norm(i*pi)',
+    'im(i*number(0.1))',
+    'im(conj(i*pi))',
+    're(i*pi*i)',
+    'im(mean([i*pi,1]))',
+    'im(multiply(i,pi))',
+    're((i*number(0.5))^2)',
+    'im(det([i*pi,0;0,1]))',
+    're(det([number(0.5),i;0,1]))',
+    'im(eigenvalues([i*pi,0;0,1])[2])',
+    'im(expm([0,i*pi;0,0])[1,2])',
+    'im(polynomialRoot(i*pi,1)[1])',
+    'abs(i*pi m)',
+  ])('%s fails', (expression) => {
+    expect(failure(expression).reason).toBe('fraction_unsupported');
+  });
+
+  it.each([
+    ['round(i*pi)', '3i'],
+    ['round(abs(i*pi))', '3'],
+    ['round(im(multiply(i,pi)))', '3'],
+    ['abs(i*pi)/number(pi)', '1'],
+    ['round(im(i*pi)*number(pi))', '10'],
+    ['i*number(0.5)*2', 'i'],
+    ['square(i*number(0.5))*4', '-1'],
+    ['abs(number(1.5)+2i)*2', '5/1'],
+    ['det([i*number(0.5),0;0,1])*2', 'i'],
+    ['inv([i*number(0.5),0;0,1])', '[[-2i, 0], [0, 1]]'],
+    ['pinv([i*number(0.5);0])', '[[-2i, 0]]'],
+    ['round(expm([0,i*pi;0,0]))', '[[1, 3i], [0, 1]]'],
+  ])('%s → %s, as a rounded value or once it is whole', (expression, expected) => {
+    expect(evaluate(expression).result).toBe(expected);
+  });
+});
+
 describe('copies of an exact complex value', () => {
   it.each([
     ['conj(i/2)*2', '-i'],

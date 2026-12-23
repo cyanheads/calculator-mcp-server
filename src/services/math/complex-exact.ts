@@ -26,6 +26,7 @@ import {
   heldParts,
   inexactComplex,
   isVerifiedComplex,
+  provenanceOf,
   scaled,
 } from './complex-rational.js';
 import {
@@ -225,16 +226,18 @@ export function installExactComplex(
   const { verified } = complexRationals(math);
   const isZero = (z: Complex) => z.re === 0 && z.im === 0;
   /**
-   * `exact` as a Complex, or the failure of a call that has no exact float pair.
-   * Keep nonfinite failures distinct from unsupported finite approximations.
+   * `exact`, computed from `operands`, as a Complex, or the failure of a call that has
+   * no exact float pair. Keep nonfinite failures distinct from unsupported finite
+   * approximations.
    */
   const settle = (
     call: () => string,
     approximation: Complex,
     exact: DyadicComplex | undefined,
+    ...operands: Complex[]
   ): Complex => {
     const pair = exact && floatPair(exact);
-    if (pair) return verified(...pair);
+    if (pair) return verified(...pair, provenanceOf(...operands));
     if (isVerifiedComplex(approximation)) {
       throw new FractionResultError(
         'fraction_unsupported',
@@ -252,7 +255,7 @@ export function installExactComplex(
     const exact = dyadicOf(z);
     const degree = BigInt(list.length);
     const settled = list.map((root) =>
-      settle(call, root, exact && dyadicRoot(root, exact, degree)),
+      settle(call, root, exact && dyadicRoot(root, exact, degree), z),
     );
     return isMatrix(roots) ? math.matrix(settled) : settled;
   };
@@ -273,7 +276,7 @@ export function installExactComplex(
     const approximation = complexPow(x, new ComplexType(y.valueOf(), 0));
     if (isZero(x)) return approximation;
     const call = () => `(${x.toString()})^(${y.toFraction()})`;
-    return settle(call, approximation, rationalPower(x, y.s * y.n, y.d));
+    return settle(call, approximation, rationalPower(x, y.s * y.n, y.d), x);
   };
   // A Complex exponent is a real one, exact when its float is, or has no exact power.
   const powComplexComplex = (x: ComplexValue, y: Complex) => {
@@ -289,6 +292,8 @@ export function installExactComplex(
       call,
       approximation,
       exponent && rationalPower(x, exponent.re, 1n << exponent.shift),
+      x,
+      y,
     );
   };
 
@@ -298,7 +303,7 @@ export function installExactComplex(
       const approximation = original(z);
       const exact = dyadicOf(z);
       const call = () => `${fn}(${z.toString()})`;
-      return settle(call, approximation, exact && dyadicRoot(approximation, exact, degree));
+      return settle(call, approximation, exact && dyadicRoot(approximation, exact, degree), z);
     };
   };
   const cbrt = complexRoot('cbrt', 3n);
@@ -325,7 +330,7 @@ export function installExactComplex(
       // `Complex,Fraction` would take it over: its two signatures keep the conversion
       // math.js chose before (`number(4)^2` is 16/1, `pi^2` a float precision error).
       pow: extend('pow', {
-        ...matrixPowerSignatures(math),
+        ...matrixPowerSignatures(math, true),
         ...unitPowers.pow,
         'Complex,Fraction': powComplexFraction,
         'Complex,Complex': powComplexComplex,

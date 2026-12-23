@@ -24,6 +24,7 @@ import {
   complexMagnitude,
   exactPart,
   inexactComplex,
+  isExactComplex,
   scaled,
 } from './complex-rational.js';
 import { absolute, bitLength, exactIntegerRoot, integerRootFloor, log2 } from './exact-integers.js';
@@ -55,6 +56,8 @@ interface ExactEntry {
   readonly fraction: boolean;
   readonly im: bigint;
   readonly re: bigint;
+  /** Whether a rounded float went into the entry, a Complex such as `i·pi`. */
+  readonly rounded: boolean;
   readonly row: number;
 }
 
@@ -62,14 +65,16 @@ interface ExactEntry {
 interface Magnitude extends Ratio {
   readonly degree: 1n | 2n;
   readonly fraction: boolean;
+  readonly rounded: boolean;
 }
 
-/** A norm's exact value, and whether it is a Fraction even when it is whole. */
+/** A norm's exact value, whether it is a Fraction even when it is whole, and whether a rounded float went into it. */
 interface NormValue extends Ratio {
   readonly fraction: boolean;
+  readonly rounded: boolean;
 }
 
-const ZERO: NormValue = { n: 0n, d: 1n, fraction: false };
+const ZERO: NormValue = { n: 0n, d: 1n, fraction: false, rounded: false };
 
 /** Bits an irrational magnitude keeps when it is rounded down to compare a sum with a rational one. */
 const COMPARISON_BITS = 64n;
@@ -102,14 +107,15 @@ export function exactNormSignatures(
     let complex = false;
     let readable = true;
     const addReal = (row: number, column: number, [re, d]: SignedRatio, fraction: boolean) =>
-      entries.push({ row, column, re, im: 0n, d, fraction, complex: false });
+      entries.push({ row, column, re, im: 0n, d, fraction, complex: false, rounded: false });
     matrix.forEach((entry: unknown, index: unknown) => {
       const [row = 0, column = 0] = index as number[];
       if (isComplex(entry)) {
         complex = true;
         const d = binaryScale(entry.re, entry.im);
         const [re, im] = [scaled(entry.re, d), scaled(entry.im, d)];
-        entries.push({ row, column, re, im, d, fraction: false, complex: true });
+        const rounded = !isExactComplex(entry);
+        entries.push({ row, column, re, im, d, fraction: false, complex: true, rounded });
       } else if (isBigNumber(entry)) {
         bigNumbers.push({ row, column, entry });
       } else {
@@ -150,9 +156,14 @@ export function exactNormSignatures(
     }, true);
     return result;
   };
-  /** A norm as a Fraction, or as a number when it is a safe integer and no entry was a Fraction. */
-  const settle = ({ n, d, fraction }: NormValue): number | Fraction =>
-    fraction ? new FractionType(n, d) : exact.realValue(n, d);
+  /**
+   * A norm as a Fraction, or as a number when it is a safe integer and no entry was a
+   * Fraction, or when a rounded float went into it.
+   */
+  const settle = ({ n, d, fraction, rounded }: NormValue): number | Fraction => {
+    if (rounded) return exact.roundedValue(n, d);
+    return fraction ? new FractionType(n, d) : exact.realValue(n, d);
+  };
 
   const collectionNorm = (input: MathArray | Matrix, order?: unknown) => {
     const matrix = isMatrix(input) ? input : math.matrix(input);
@@ -208,13 +219,13 @@ export function exactNormSignatures(
   return signatures;
 }
 
-function magnitudeOf({ re, im, d, fraction }: ExactEntry): Magnitude {
-  if (im === 0n) return { n: absolute(re), d, degree: 1n, fraction };
+function magnitudeOf({ re, im, d, fraction, rounded }: ExactEntry): Magnitude {
+  if (im === 0n) return { n: absolute(re), d, degree: 1n, fraction, rounded };
   const square = re * re + im * im;
   const root = exactIntegerRoot(square, 2n);
   return root === undefined
-    ? { n: square, d: d * d, degree: 2n, fraction }
-    : { n: root, d, degree: 1n, fraction };
+    ? { n: square, d: d * d, degree: 2n, fraction, rounded }
+    : { n: root, d, degree: 1n, fraction, rounded };
 }
 
 /** Sign of `|x|` less `|y|`. */
@@ -246,26 +257,35 @@ function extremeMagnitude(magnitudes: readonly Magnitude[], order: '-inf' | 'inf
  */
 function largestSum(entries: readonly ExactEntry[], side: 'column' | 'row'): NormValue {
   const terms = entries.map((entry) => {
-    const { n, d, degree, fraction } = magnitudeOf(entry);
+    const { n, d, degree, fraction, rounded } = magnitudeOf(entry);
     const group = entry[side];
-    if (degree === 1n) return { group, n, d, fraction, rational: true };
+    if (degree === 1n) return { group, n, d, fraction, rounded, rational: true };
     const shifted = (n * d) << (2n * COMPARISON_BITS);
     const floor = integerRootFloor(shifted, 2n, bitLength(shifted));
-    return { group, n: floor, d: d << COMPARISON_BITS, fraction, rational: false };
+    return { group, n: floor, d: d << COMPARISON_BITS, fraction, rounded, rational: false };
   });
   const denominator = commonDenominator(terms);
-  const sums = new Map<number, { fraction: boolean; n: bigint; rational: boolean }>();
-  let largest = { n: 0n, fraction: false };
-  for (const { group, n, d, fraction, rational } of terms) {
+  interface Sum {
+    fraction: boolean;
+    n: bigint;
+    rational: boolean;
+    rounded: boolean;
+  }
+  const sums = new Map<number, Sum>();
+  let largest: Omit<Sum, 'rational'> = { n: 0n, fraction: false, rounded: false };
+  for (const { group, n, d, fraction, rounded, rational } of terms) {
     let sum = sums.get(group);
     if (!sum) {
-      sum = { n: 0n, fraction: false, rational: true };
+      sum = { n: 0n, fraction: false, rounded: false, rational: true };
       sums.set(group, sum);
     }
     sum.n += d === denominator ? n : n * (denominator / d);
     sum.fraction ||= fraction;
+    sum.rounded ||= rounded;
     sum.rational &&= rational;
-    if (sum.rational && sum.n > largest.n) largest = { n: sum.n, fraction: sum.fraction };
+    if (sum.rational && sum.n > largest.n) {
+      largest = { n: sum.n, fraction: sum.fraction, rounded: sum.rounded };
+    }
   }
   for (const { n, rational } of sums.values()) {
     if (!rational && n + (n >> (COMPARISON_BITS - 1n)) + 1n > largest.n) irrationalNorm();
@@ -298,7 +318,8 @@ function spectralNorm(size: number, entries: readonly ExactEntry[]): NormValue {
     add(row + size, column, im);
   }
   const value = integerSpectralNorm(complex ? 2 * size : size, cells) ?? irrationalNorm();
-  return { n: factor * value, d: denominator, fraction: false };
+  const rounded = entries.some((entry) => entry.rounded);
+  return { n: factor * value, d: denominator, fraction: false, rounded };
 }
 
 /**
@@ -311,6 +332,7 @@ function spectralNorm(size: number, entries: readonly ExactEntry[]): NormValue {
  */
 function powerNorm(all: readonly Magnitude[], p: Fraction): NormValue {
   const fraction = all.some((magnitude) => magnitude.fraction);
+  const rounded = all.some((magnitude) => magnitude.rounded);
   const magnitudes = all.filter(({ n }) => n !== 0n);
   const inverse = p.s < 0n;
   if (magnitudes.length === 0 || (inverse && magnitudes.length < all.length)) {
@@ -349,12 +371,12 @@ function powerNorm(all: readonly Magnitude[], p: Fraction): NormValue {
   assertPowerDigits(root, b, 1n);
   const n = factor * root ** b;
   const value = inverse ? { n: denominator, d: n } : { n, d: denominator };
-  if (degree === 1n) return { ...value, fraction };
+  if (degree === 1n) return { ...value, fraction, rounded };
   const divisor = gcd(value.n, value.d);
   const rootN = exactIntegerRoot(value.n / divisor, 2n);
   const rootD = exactIntegerRoot(value.d / divisor, 2n);
   if (rootN === undefined || rootD === undefined) irrationalNorm();
-  return { n: rootN, d: rootD, fraction };
+  return { n: rootN, d: rootD, fraction, rounded };
 }
 
 const commonDenominator = (ratios: readonly Pick<Ratio, 'd'>[]): bigint =>

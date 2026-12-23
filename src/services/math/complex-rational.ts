@@ -21,14 +21,33 @@ export function inexactComplex(): never {
 }
 
 /**
- * Complex values with a non-integer part whose float parts are proved exact, e.g.
- * i / 2. Membership is by object, so {@link carryExactness} passes it on to copies.
+ * What a verified float part stands for: its own `exact` value, or a value that a
+ * `rounded` float went into, such as `pi`, which exact arithmetic brings no closer.
  */
-const verifiedParts = new WeakSet<Complex>();
+export type Provenance = 'exact' | 'rounded';
+
+/**
+ * Complex values with a non-integer part that came out of checked arithmetic, e.g.
+ * i / 2 or i·pi. Membership is by object, so {@link carryExactness} passes it on to copies.
+ */
+const verifiedParts = new WeakMap<Complex, Provenance>();
+
+const hasIntegerParts = (z: Complex): boolean =>
+  Number.isSafeInteger(z.re) && Number.isSafeInteger(z.im);
 
 /** Non-integer parts are only allowed between operations that verified them. */
 export function isVerifiedComplex(z: Complex): boolean {
-  return (Number.isSafeInteger(z.re) && Number.isSafeInteger(z.im)) || verifiedParts.has(z);
+  return hasIntegerParts(z) || verifiedParts.has(z);
+}
+
+/** Whether a Complex's float parts are its value, with no rounded float behind them. */
+export function isExactComplex(z: Complex): boolean {
+  return hasIntegerParts(z) || verifiedParts.get(z) === 'exact';
+}
+
+/** The provenance of a value computed from these. */
+export function provenanceOf(...values: Complex[]): Provenance {
+  return values.every(isExactComplex) ? 'exact' : 'rounded';
 }
 
 /** Smallest binary scale that makes each component integral, including subnormals. */
@@ -156,7 +175,8 @@ export function carryExactness(ComplexType: ComplexClass): void {
     const original = prototype[method] as (this: Complex) => Complex;
     prototype[method] = function (this: Complex) {
       const copy = original.call(this);
-      if (verifiedParts.has(this)) verifiedParts.add(copy);
+      const provenance = verifiedParts.get(this);
+      if (provenance) verifiedParts.set(copy, provenance);
       const held = heldParts.get(this);
       if (held) heldParts.set(copy, exactly(held));
       return copy;
@@ -174,10 +194,10 @@ export function complexRationals(math: MathJsInstance) {
     return new FractionType(scaled(value, scale), scale);
   };
   const toFloat = (x: Fraction): number => exactFloat(x.s * x.n, x.d) ?? inexactComplex();
-  /** A Complex with exact float parts; non-integer parts are recorded as verified. */
-  const verified = (re: number, im: number): Complex => {
+  /** A Complex whose float parts are what exact arithmetic gave; non-integer parts are recorded as verified. */
+  const verified = (re: number, im: number, provenance: Provenance = 'exact'): Complex => {
     const z = new ComplexType(re, im);
-    if (!Number.isInteger(re) || !Number.isInteger(im)) verifiedParts.add(z);
+    if (!Number.isInteger(re) || !Number.isInteger(im)) verifiedParts.set(z, provenance);
     return z;
   };
   /** A Complex's exact value: its held parts, or its float parts read exactly. */
@@ -196,9 +216,21 @@ export function complexRationals(math: MathJsInstance) {
     const value = new FractionType(n, d);
     return value.d === 1n ? (exactFloat(value.s * value.n, 1n) ?? value) : value;
   };
+  /**
+   * `n / d`, computed from a rounded float, as the nearest number: a rounded value, which
+   * fails as a result. One that would round to an integer fails here, since an integer
+   * reads as exact.
+   */
+  const roundedValue = (n: bigint, d: bigint): number => {
+    const exactly = exactFloat(n, d);
+    if (exactly !== undefined) return exactly;
+    const nearest = new FractionType(n, d).valueOf();
+    if (!Number.isSafeInteger(nearest)) return nearest;
+    throw new FractionResultError('fraction_unsupported', 'A rounded value reads as exact.');
+  };
   /** A part of a Complex as an exact real value, or the float it is when nothing proved it exact. */
   const part = (z: Complex, x: number): number | Fraction => {
-    if (Number.isSafeInteger(x) || !isVerifiedComplex(z)) return x;
+    if (Number.isSafeInteger(x) || !isExactComplex(z)) return x;
     const scale = binaryScale(x);
     return realValue(scaled(x, scale), scale);
   };
@@ -225,10 +257,12 @@ export function complexRationals(math: MathJsInstance) {
     verified,
     rational,
     realValue,
+    roundedValue,
     re: (z: Complex) => part(z, z.re),
     im: (z: Complex) => part(z, z.im),
     /** `|z|`, or a failure when it is irrational. */
-    magnitude: (z: Complex) => realValue(...complexMagnitude(z)),
+    magnitude: (z: Complex) =>
+      (isExactComplex(z) ? realValue : checkedPart)(...complexMagnitude(z)),
     hold,
     operations,
     real: (x: Fraction): ComplexRational => ({ re: x, im: zero }),
@@ -238,9 +272,9 @@ export function complexRationals(math: MathJsInstance) {
     isZero: (x: ComplexRational) => x.re.n === 0n && x.im.n === 0n,
     equals: (x: ComplexRational, y: ComplexRational) => x.re.equals(y.re) && x.im.equals(y.im),
     /** A held value as a Complex with exact float parts; fails when no float pair holds it. */
-    settle: (z: Complex): Complex => {
+    settle: (z: Complex, provenance?: Provenance): Complex => {
       const value = heldParts.get(z);
-      return value ? verified(toFloat(value.re), toFloat(value.im)) : z;
+      return value ? verified(toFloat(value.re), toFloat(value.im), provenance) : z;
     },
     /**
      * A stand-in for `|z|` that orders magnitudes, for math.js code that compares

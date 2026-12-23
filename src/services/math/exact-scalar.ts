@@ -5,13 +5,16 @@
  */
 
 import { type Fraction, isFraction, type MathJsInstance } from 'mathjs';
+import { SIMPLE_FRACTION_LIMIT } from './remainder.js';
 
 /** A rational as a signed numerator and a positive denominator. */
 export type SignedRatio = readonly [n: bigint, d: bigint];
 
 /**
- * Readers over one Fraction instance. A float reads as math.js reads it beside a
- * Fraction: the simplest fraction, when that is the same float again.
+ * Readers over one Fraction instance. A float reads as the simplest fraction, when that is
+ * the same float again and simple enough to be no coincidence. math.js, beside a Fraction,
+ * takes any denominator up to 10^7, which about one irrational value in 300 meets:
+ * √1803 rounds to the same float as 224263800/5281549.
  */
 export function exactScalars(math: MathJsInstance) {
   const { convert } = math.typed as unknown as { convert(value: unknown, type: string): unknown };
@@ -19,7 +22,8 @@ export function exactScalars(math: MathJsInstance) {
   const ofFloat = (x: number): Fraction | undefined => {
     if (!Number.isFinite(x)) return undefined;
     const fraction = math.fraction(x) as Fraction;
-    return fraction.valueOf() === x ? fraction : undefined;
+    const isSimple = Number.isSafeInteger(x) || fraction.n * fraction.d <= SIMPLE_FRACTION_LIMIT;
+    return isSimple && fraction.valueOf() === x ? fraction : undefined;
   };
   /**
    * The value of a Fraction, bigint, float, boolean, or numeric string, or `undefined`

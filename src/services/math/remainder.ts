@@ -31,10 +31,10 @@ const DECIMAL_DIGITS = 15;
 const GUARD_DIGITS = 4;
 
 /**
- * Bound on `numerator · denominator` for a divisor read as a simple fraction. So few
+ * Bound on `numerator · denominator` for a float read as a simple fraction. So few
  * fractions meet it that a float equal to one, such as 1/3, stands for it.
  */
-const SIMPLE_FRACTION_LIMIT = 2 ** 26;
+export const SIMPLE_FRACTION_LIMIT = 2 ** 26;
 
 /** The value `digits · 10^exponent`. */
 interface Decimal {

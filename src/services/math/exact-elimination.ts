@@ -16,7 +16,7 @@ import {
   isSparseMatrix,
   type MathJsInstance,
 } from 'mathjs';
-import type { ComplexRational, ComplexRationals } from './complex-rational.js';
+import type { ComplexRational, ComplexRationals, Provenance } from './complex-rational.js';
 import { exactEigs } from './exact-eigs.js';
 import { exactExpm } from './exact-expm.js';
 import { EXACT_COMPLEX_MAX_SIZE } from './exact-matrix.js';
@@ -145,21 +145,21 @@ export function installExactElimination(
   };
 
   /** Settle every Complex of a result in place: of a collection, or of lup's `{ L, U, p }`. */
-  const settle = (value: unknown): unknown => {
-    if (isComplex(value)) return exact.settle(value);
+  const settle = (value: unknown, provenance: Provenance): unknown => {
+    if (isComplex(value)) return exact.settle(value, provenance);
     if (Array.isArray(value)) {
-      for (const [i, entry] of value.entries()) value[i] = settle(entry);
+      for (const [i, entry] of value.entries()) value[i] = settle(entry, provenance);
     } else if (isDenseMatrix(value)) {
-      settle(value.valueOf());
+      settle(value.valueOf(), provenance);
     } else if (isSparseMatrix(value)) {
-      settle((value as unknown as { _values?: unknown[] })._values ?? []);
+      settle((value as unknown as { _values?: unknown[] })._values ?? [], provenance);
     } else if (
       typeof value === 'object' &&
       value !== null &&
       Object.getPrototypeOf(value) === Object.prototype
     ) {
       const record = value as Record<string, unknown>;
-      for (const key of Object.keys(record)) record[key] = settle(record[key]);
+      for (const key of Object.keys(record)) record[key] = settle(record[key], provenance);
     }
     return value;
   };
@@ -189,7 +189,7 @@ export function installExactElimination(
         const holding = exactNumbers
           ? variant('held numbers', () => heldScalars(mixed()))
           : variant('held', () => heldScalars(deps));
-        return settle(call(holding, signature, args));
+        return settle(call(holding, signature, args), use.rounded ? 'rounded' : 'exact');
       }
       return exactNumbers
         ? call(

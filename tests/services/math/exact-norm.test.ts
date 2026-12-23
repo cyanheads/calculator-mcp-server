@@ -115,6 +115,11 @@ describe('norm under Fraction', () => {
     ['floor(norm([pi,pi]))', '4', 'number'],
     ['floor(norm([pi,i],number(1)))', '4', 'number'],
     ['floor(norm(number([3,4]),pi))', '4', 'number'],
+    // So does a norm that a Complex computed from one goes into, and no other.
+    ['round(norm([i*pi,1],"inf"))', '3', 'number'],
+    ['round(norm([i*pi,0;0,1]))', '3', 'number'],
+    ['norm([number(1.5)*i,number(2)*i])*2', '5/1', 'Fraction'],
+    ['norm([i*pi,7/2],"inf")', '7/2', 'Fraction'],
   ])('%s → %s (%s)', (expression, result, resultType) => {
     expect(evaluate(expression)).toEqual({ result, resultType });
   });
@@ -137,6 +142,11 @@ describe('norm under Fraction', () => {
     ['norm(zeros(2,0),"inf")', 'evaluation_failed'],
     ['norm([bignumber(3),4])', 'fraction_unsupported'],
     ['norm([3,4],pi)', 'fraction_unsupported'],
+    ['norm([i*pi])', 'fraction_unsupported'],
+    ['norm([i*pi,1],1)', 'fraction_unsupported'],
+    // √1803 is the float nearest to 224263800/5281549, and 94906267² rounds past 2^53.
+    ['norm([sqrt(number(1803))])', 'fraction_unsupported'],
+    ['norm([number(94906267)*number(94906267)])', 'fraction_unsupported'],
     ['norm([3,4],number(10000000))', 'result_too_large'],
   ])('%s fails with %s', (expression, reason) => {
     expect(failure(expression).reason).toBe(reason);

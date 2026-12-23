@@ -1,6 +1,7 @@
 /**
  * @fileoverview Tests for integer powers of a matrix under numericType "number" and
- * "BigNumber". Fraction-mode powers are tested in complex-exact.test.ts.
+ * "BigNumber", and of plain numbers under "Fraction". Fraction-mode powers of exact
+ * entries are tested in complex-exact.test.ts.
  * @module tests/services/math/matrix-power.test
  */
 
@@ -49,5 +50,30 @@ describe('a matrix to an integer power', () => {
     const error = failure(expression, numericType);
     expect(error.reason).toBe(reason);
     expect(error.message).toContain(message);
+  });
+});
+
+describe('a literal power of a matrix of plain numbers under Fraction', () => {
+  it.each([
+    // 3^39 = 4052555153018976267, which a float rounds to a multiple of 512.
+    ['(ones(3,3)^40)[1,1]', '4052555153018976267/1'],
+    ['mod((ones(3,3)^40)[1,1], 10)', '7/1'],
+    ['mod((number([134217729,0;0,1])^2)[1,1], 10)', '1/1'],
+    [
+      'number([134217729,-134217728;-134217730,134217729])^(-2)',
+      '[[36028797555834881/1, 36028797287399424/1], [36028797824270340/1, 36028797555834881/1]]',
+    ],
+    ['[number(134217729),0;number(1),1/2]^2', '[[18014398777917441/1, 0/1], [268435459/2, 1/4]]'],
+  ])('%s → %s without rounding', (expression, expected) => {
+    expect(evaluate(expression).result).toBe(expected);
+  });
+
+  it.each([
+    ['ones(2,2)^3', '[[4, 4], [4, 4]]'],
+    ['number([1,1;0,1])^(2^32+1)', '[[1, 4294967297], [0, 1]]'],
+    // Rounded floats keep the float product.
+    ['round(number([1.5,0;0,1])^2)', '[[2, 0], [0, 1]]'],
+  ])('%s → %s in plain numbers', (expression, expected) => {
+    expect(evaluate(expression).result).toBe(expected);
   });
 });

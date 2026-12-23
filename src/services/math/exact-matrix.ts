@@ -14,7 +14,7 @@ import {
   isFraction,
   type MathJsInstance,
 } from 'mathjs';
-import { type ComplexRationals, exactFloat } from './complex-rational.js';
+import { type ComplexRationals, exactFloat, isExactComplex } from './complex-rational.js';
 import { absolute } from './exact-integers.js';
 import { FractionResultError } from './fraction-failure.js';
 import type { DecimalClass, FractionClass } from './mathjs-internals.js';
@@ -49,7 +49,7 @@ interface EntryKinds {
   fraction: boolean;
   /** Some entry has a nonzero imaginary part. */
   nonreal: boolean;
-  /** Some entry is a `number` other than a safe integer: a rounded float such as `pi`. */
+  /** Some entry is a rounded float: a `number` other than a safe integer, such as `pi`, or a Complex computed from one. */
   rounded: boolean;
 }
 
@@ -143,6 +143,7 @@ export function readMatrix(
       const { re, im } = exact.rational(entry);
       kinds.complex = true;
       if (im.n !== 0n) kinds.nonreal = true;
+      if (!isExactComplex(entry)) kinds.rounded = true;
       return { re: re.s * re.n * im.d, im: im.s * im.n * re.d, denominator: re.d * im.d };
     }
     if (isBigNumber(entry)) {
@@ -177,10 +178,14 @@ export function readMatrix(
   return { rows: exactRows, kinds };
 }
 
-/** Write an exact value as a Complex whose float parts equal it; the call fails when none do. */
+/**
+ * Write an exact value as a Complex whose float parts equal it; the call fails when none
+ * do. `rounded` says a rounded float went into the value.
+ */
 export function complexWriter(
   math: MathJsInstance,
   exact: ComplexRationals,
+  rounded = false,
 ): (value: GaussianRational) => Complex {
   const FractionType = (math as unknown as { Fraction: FractionClass }).Fraction;
   return ({ re, im, denominator }) =>
@@ -189,6 +194,7 @@ export function complexWriter(
         re: new FractionType(re, denominator),
         im: new FractionType(im, denominator),
       }),
+      rounded ? 'rounded' : 'exact',
     );
 }
 
@@ -211,8 +217,7 @@ export function resultKinds(kinds: EntryKinds, values: readonly GaussianRational
  *
  * - A value that is not real is a Complex. Its parts settle as elsewhere: floats equal
  *   them, or the call fails.
- * - From a matrix with a rounded float entry, a `number`, the nearest float when none
- *   is equal. One that would round to an integer fails, since an integer reads as exact.
+ * - From a matrix with a rounded float entry, a `number` (see `roundedValue`).
  * - From a BigNumber matrix, a BigNumber when the value has a finite decimal expansion
  *   (see {@link resultKinds} for several values).
  * - Otherwise a Fraction.
@@ -230,27 +235,21 @@ export function entryWriter(
     BigNumber: DecimalClass;
     Fraction: FractionClass;
   };
-  const writeComplex = complexWriter(math, exact);
+  const writeComplex = complexWriter(math, exact, kinds.rounded);
   return (value) => {
     const lowest = reduced(value);
     const { re, im, denominator } = lowest;
-    const fraction = (part: bigint) => new FractionType(part, denominator);
     if (im !== 0n) return writeComplex(lowest);
-    const float = exactFloat(re, denominator);
-    const integer = denominator === 1n ? float : undefined;
+    const integer = denominator === 1n ? exactFloat(re, 1n) : undefined;
     if (integer !== undefined && integers === 'Complex') return exact.verified(integer, 0);
-    if (kinds.rounded) {
-      const nearest = float ?? fraction(re).valueOf();
-      if (float === undefined && Number.isSafeInteger(nearest)) {
-        throw new FractionResultError('fraction_unsupported', 'A rounded value reads as exact.');
-      }
-      return nearest;
-    }
+    if (kinds.rounded) return exact.roundedValue(re, denominator);
     if (kinds.big) {
       const decimal = decimalExpansion(re, denominator);
       if (decimal !== undefined) return new BigNumberType(decimal);
     }
-    return integer !== undefined && integers === 'number' ? integer : fraction(re);
+    return integer !== undefined && integers === 'number'
+      ? integer
+      : new FractionType(re, denominator);
   };
 }
 

@@ -72,6 +72,7 @@ describe('polynomialRoot under Fraction with whole roots', () => {
     ['polynomialRoot(i, 0, 1)', 'fraction_unsupported'],
     ['polynomialRoot(-i, 0, 0, 1)', 'fraction_unsupported'],
     ['polynomialRoot(pi, 1)', 'fraction_unsupported'],
+    ['polynomialRoot(sqrt(number(1803)), 1)', 'fraction_unsupported'],
     ['polynomialRoot(bignumber("0.1"), 1)', 'fraction_unsupported'],
   ])('%s fails with %s', (expression, reason) => {
     expect(failure(expression).reason).toBe(reason);

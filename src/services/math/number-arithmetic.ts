@@ -1,15 +1,16 @@
 /**
  * @fileoverview Exact arithmetic on the plain numbers a matrix can hold under
  * numericType "Fraction" (`ones`, `identity`, and `number` make them), for the
- * eliminations of exact-elimination.ts.
+ * eliminations of exact-elimination.ts and the powers of matrix-power.ts.
  * @module services/math/number-arithmetic
  */
 
 import { isComplex, isFraction, isMatrix, isSparseMatrix, type MathJsInstance } from 'mathjs';
-import { exactFloat } from './complex-rational.js';
+import { exactFloat, isExactComplex } from './complex-rational.js';
 import type { FractionClass } from './mathjs-internals.js';
 
 type Binary = (x: unknown, y: unknown) => unknown;
+type Rows = unknown[][];
 
 const FLOAT_OPERATIONS = {
   add: (x: number, y: number) => x + y,
@@ -29,6 +30,8 @@ interface NumberUse {
   numbers: boolean;
   /** An entry of any other type, or a rounded float: math.js's own arithmetic applies. */
   other: boolean;
+  /** A rounded float, or a Complex computed from one. */
+  rounded: boolean;
 }
 
 /** Call `visit` with every scalar of a value: an array, a matrix, or an object such as lup's `{ L, U, p }`. */
@@ -42,19 +45,65 @@ function eachScalar(value: unknown, visit: (scalar: unknown) => void): void {
 }
 
 export function numberUse(args: readonly unknown[]): NumberUse {
-  const use: NumberUse = { exact: false, numbers: false, other: false };
+  const use: NumberUse = { exact: false, numbers: false, other: false, rounded: false };
   eachScalar(args, (scalar) => {
-    if (isFraction(scalar) || isComplex(scalar)) use.exact = true;
-    else if (Number.isSafeInteger(scalar) || typeof scalar === 'boolean') use.numbers = true;
-    else use.other = true;
+    if (isFraction(scalar)) use.exact = true;
+    else if (isComplex(scalar)) {
+      use.exact = true;
+      use.rounded ||= !isExactComplex(scalar);
+    } else if (Number.isSafeInteger(scalar) || typeof scalar === 'boolean') use.numbers = true;
+    else {
+      use.other = true;
+      use.rounded ||= typeof scalar === 'number';
+    }
   });
   return use;
+}
+
+/**
+ * Whether every sum in the product of two matrices of plain numbers stays a safe integer,
+ * so that floats compute it exactly: none passes a row sum of `x` times an entry of `y`.
+ */
+function isSafeProduct(x: Rows, y: Rows): boolean {
+  let rowSum = 0;
+  for (const row of x) {
+    rowSum = Math.max(
+      rowSum,
+      row.reduce((sum: number, entry) => sum + Math.abs(Number(entry)), 0),
+    );
+  }
+  let largest = 0;
+  for (const row of y) {
+    for (const entry of row) largest = Math.max(largest, Math.abs(Number(entry)));
+  }
+  return rowSum * largest <= Number.MAX_SAFE_INTEGER;
 }
 
 /** Number arithmetic over one Fraction instance. */
 export function numberArithmetic(math: MathJsInstance) {
   const FractionType = (math as unknown as { Fraction: FractionClass }).Fraction;
+  const toFraction = (entry: unknown) =>
+    typeof entry === 'number' || typeof entry === 'boolean'
+      ? new FractionType(BigInt(entry))
+      : entry;
+  const toNumber = (entry: unknown) =>
+    isFraction(entry) && entry.d === 1n ? (exactFloat(entry.s * entry.n, 1n) ?? entry) : entry;
   return {
+    /**
+     * `product` of two matrices without rounding: their plain numbers multiply as
+     * Fractions where floats could round, or beside other exact entries. A matrix with a
+     * rounded float or a BigNumber keeps the product it has.
+     */
+    matrixProduct:
+      (product: (x: Rows, y: Rows) => Rows) =>
+      (x: Rows, y: Rows): Rows => {
+        const { exact, numbers, other } = numberUse([x, y]);
+        if (!numbers || other || (!exact && isSafeProduct(x, y))) return product(x, y);
+        const fractions = (rows: Rows) => rows.map((row) => row.map(toFraction));
+        return product(fractions(x), fractions(y));
+      },
+    /** A matrix with each Fraction that a safe integer equals as that number. */
+    withNumbers: (rows: Rows): Rows => rows.map((row) => row.map(toNumber)),
     /**
      * `base` with exact results for two safe integers: a number when a safe integer
      * holds it, else a Fraction. With `integers`, a Fraction that comes back to a safe
@@ -76,8 +125,7 @@ export function numberArithmetic(math: MathJsInstance) {
           return new FractionType(BigInt(x))[FRACTION_METHOD[op]](new FractionType(BigInt(y)));
         }
         const result = (base as Binary)(x, y);
-        if (!integers || !isFraction(result)) return result;
-        return result.d === 1n ? (exactFloat(result.s * result.n, 1n) ?? result) : result;
+        return integers ? toNumber(result) : result;
       },
   };
 }
