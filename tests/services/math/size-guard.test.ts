@@ -362,6 +362,69 @@ describe('Fraction-mode dimension arguments of diff and mapSlices', () => {
   });
 });
 
+describe('Fraction-mode sizes of reshape', () => {
+  it.each([
+    ['inv(reshape([1, 2, 3, 4], [2, 2]))', '[[-2/1, 1/1], [3/2, -1/2]]'],
+    ['reshape([1, 2, 3, 4], [2, -1])', '[[1/1, 2/1], [3/1, 4/1]]'],
+    ['reshape([1, 2, 3, 4], [-1, 2])', '[[1/1, 2/1], [3/1, 4/1]]'],
+    ['reshape([1, 2, 3, 4], [2, 2]) + [1, 2; 3, 4]', '[[2/1, 4/1], [6/1, 8/1]]'],
+    ['reshape([1, 2, 3, 4], [2, 2]) * [1, 2; 3, 4]', '[[7/1, 10/1], [15/1, 22/1]]'],
+    ['trace(reshape([1, 2, 3, 4], [2, 2]))', '5/1'],
+    ['det(reshape([1, 2, 3, 4], [2, 2]))', '-2/1'],
+    ['lusolve(reshape([1, 2, 3, 4], [2, 2]), [1, 2])', '[[0], [1/2]]'],
+    ['sqrtm(reshape([4, 0, 0, 9], [2, 2]))', '[[2/1, 0/1], [0/1, 3/1]]'],
+    ['inv(reshape([i/2, 0, 0, i], [2, 2]))', '[[-2i, 0], [0, -i]]'],
+    ['size(reshape(reshape([1, 2, 3, 4, 5, 6, 7, 8], [2, 2, 2]), [4, 2]))', '[4, 2]'],
+    ['det(reshape([1, 2, 3, 4], [sqrt(4), 2]))', '-2/1'],
+    ['det(reshape([1, 2, 3, 4], size([5, 6; 7, 8])))', '-2/1'],
+  ])('%s → %s', (expression, expected) => {
+    expect(evaluate(expression, 'Fraction').result).toBe(expected);
+  });
+
+  it.each([
+    ['reshape([1, 2, 3], [2, 3/2])', 'reshape() needs whole-number sizes and counts; got 3/2.'],
+    ['reshape([1, 2, 3, 4], [3, 2])', 'Dimension mismatch (6 != 4)'],
+  ])('rejects %s', (expression, detail) => {
+    const { error } = timedFailure(expression, 'Fraction');
+    expect(error.data?.reason).toBe('evaluation_failed');
+    expect(error.message).toBe(`Evaluation failed: ${detail}`);
+  });
+});
+
+describe('Fraction-mode digit counts of the rounding functions', () => {
+  it.each([
+    ['round(1/3, 2)', '33/100'],
+    ['round(-1/3, 2)', '-33/100'],
+    ['floor(-7/3, 1)', '-12/5'],
+    ['ceil(7/3, 1)', '12/5'],
+    ['fix(-7/3, 1)', '-23/10'],
+    ['round(5/2, 0)', '3/1'],
+    ['round([1/3, 2/3], 2)', '[33/100, 67/100]'],
+    ['round(1/3, [1, 2])', '[3/10, 33/100]'],
+    ['map([1/3, 2/3], f(x) = round(x, 1))', '[3/10, 7/10]'],
+    ['round(1/3, 20)', '33333333333333333333/100000000000000000000'],
+    ['round(1 + i, 2)', '1 + i'],
+    ['round(22/7)', '3/1'],
+  ])('%s → %s', (expression, expected) => {
+    expect(evaluate(expression, 'Fraction').result).toBe(expected);
+  });
+
+  it.each([
+    ['round(1/3, 1/2)', 'evaluation_failed', 'needs whole-number digit counts; got 1/2.'],
+    ['floor(1/3, -1)', 'evaluation_failed', 'floor() needs a digit count of 0 or more; got -1.'],
+    ['round([1/3, i], -1)', 'evaluation_failed', 'round() needs a digit count of 0 or more'],
+    ['fix(sparse([15, i]), -1)', 'evaluation_failed', 'fix() needs a digit count of 0 or more'],
+    ['round(1/3, 10^6 + 1)', 'result_too_large', 'round() would build 1,000,001 characters'],
+    ['round(1/3, [1, 10^9])', 'result_too_large', 'round() would build 1,000,000,000 characters'],
+    ['ceil(i/2, 1)', 'fraction_unsupported', 'numericType "Fraction"'],
+  ])('rejects %s', (expression, reason, detail) => {
+    const { error, cpuMs } = timedFailure(expression, 'Fraction');
+    expect(error.data?.reason).toBe(reason);
+    expect(error.message).toContain(detail);
+    expect(cpuMs).toBeLessThan(1500);
+  });
+});
+
 describe('result elements are bounded before formatting', () => {
   it('formats the largest collection that fits and rejects one element more', () => {
     const { result } = evaluate('zeros(33333)');

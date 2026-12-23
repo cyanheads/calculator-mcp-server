@@ -19,8 +19,9 @@
  * The rebuilt size functions also accept whole-number Fraction sizes and counts,
  * so `zeros(2)` works under numericType "Fraction" (see {@link WHOLE_NUMBER_ARGS}).
  * A Fraction instance additionally gets the same conversion on its index
- * functions (`index`, `row`, `column`) and on the dimension argument of its
- * reductions, `concat`, `diff`, and `mapSlices`, so `[1, 2, 3][2]` and
+ * functions (`index`, `row`, `column`), on the sizes of `reshape`, on the
+ * digit count of `round`, `floor`, `ceil`, and `fix`, and on the dimension argument
+ * of its reductions, `concat`, `diff`, and `mapSlices`, so `[1, 2, 3][2]` and
  * `sum(A, 1)` work there too.
  * @module services/math/size-guard
  */
@@ -29,12 +30,17 @@ import {
   type FactoryFunction,
   factory,
   isBigNumber,
+  isComplex,
   isFraction,
   isMatrix,
   isUnit,
   type MathJsInstance,
   type MathNode,
 } from 'mathjs';
+import { exactRoundingSignatures, type RoundingFunction } from './complex-rounding.js';
+import { type Comparison, exactOrderingSignatures, ORDERINGS } from './exact-comparison.js';
+import type { TypedFunction } from './mathjs-internals.js';
+import { exactModSignatures } from './remainder.js';
 
 /**
  * Largest collection, in elements, a guarded function may build in one call. One
@@ -361,51 +367,39 @@ function countRangeSteps(add: Impl): Impl {
 
 type Dependencies = Record<string, unknown>;
 
-/**
- * A rounded quotient can erase an integer remainder even when both operands are
- * exact doubles. Native remainder avoids the quotient, but follows the dividend's
- * sign. Keep math.js's tolerance for ordinary decimal inputs such as 1 mod 0.1.
- */
-function numberMod(original: (x: number, y: number) => number) {
-  return (x: number, y: number) => {
-    if (y === 0) return x;
-    if (
-      !Number.isFinite(y) ||
-      !Number.isInteger(x) ||
-      (Number.isSafeInteger(x) && !Number.isInteger(y))
-    ) {
-      return original(x, y);
-    }
-    const remainder = x % y;
-    if (remainder === 0) return 0;
-    return Math.sign(remainder) === Math.sign(y) ? remainder : remainder + y;
-  };
-}
+type Signatures = TypedFunction['signatures'];
+
+/** Replaces the dependencies a math.js factory builds its function from. */
+type Adjustment = (deps: Dependencies) => Dependencies;
 
 /**
  * Matrix signatures capture the original dispatcher with typed.referToSelf.
- * Correct the name and scalar signature when that dispatcher is built, before
- * the broadcast wrappers copy its signatures.
+ * Correct the name and scalar signatures of the function math.js registers as
+ * `registered` when that dispatcher is built, before a wrapper copies its signatures.
  */
-function dispatchDependencies(deps: Dependencies): Dependencies {
-  const typed = deps.typed as Impl;
-  const build = (fn: string, signatures: Record<string, Impl>, ...rest: unknown[]) => {
-    if (fn === 'mod') {
-      const mod = signatures['number, number'] as (x: number, y: number) => number;
-      return typed(fn, { ...signatures, 'number, number': numberMod(mod) }, ...rest);
-    }
-    return typed(fn === 'name' ? 'erf' : fn, signatures, ...rest);
+function correctDispatch(
+  registered: string,
+  correct: (signatures: Signatures) => Signatures,
+  name = registered,
+): Adjustment {
+  return (deps) => {
+    const typed = deps.typed as Impl;
+    const build = (fn: string, signatures: Signatures, ...rest: unknown[]) =>
+      fn === registered
+        ? typed(name, correct(signatures), ...rest)
+        : typed(fn, signatures, ...rest);
+    return { ...deps, typed: Object.assign(build, typed) };
   };
-  return { ...deps, typed: Object.assign(build, typed) };
 }
 
 /**
  * Factory dependencies replaced for a guarded function's own math.js factory and
  * its transform's: range steps with a counting `add`.
  */
-const GUARDED_DEPENDENCIES: Record<string, (deps: Dependencies) => Dependencies> = {
-  mod: dispatchDependencies,
-  erf: dispatchDependencies,
+const GUARDED_DEPENDENCIES: Record<string, Adjustment> = {
+  mod: correctDispatch('mod', exactModSignatures),
+  // math.js registers erf as typed('name', …), so even errors inside arrays lose its name.
+  erf: correctDispatch('name', (signatures) => signatures, 'erf'),
   range: (deps) => ({ ...deps, add: countRangeSteps(deps.add as Impl) }),
 };
 
@@ -667,7 +661,7 @@ interface WholeNumberArgs {
    */
   afterCollection?: boolean;
   /** What the positions hold, for the error on a non-integer value. */
-  noun: 'sizes and counts' | 'indexes' | 'dimensions';
+  noun: 'sizes and counts' | 'indexes' | 'dimensions' | 'digit counts';
   /** Positions of scalar values. */
   scalar?: (index: number) => boolean;
   /** Positions of vectors (an Array or Matrix of values). */
@@ -689,9 +683,16 @@ const DIMENSION: WholeNumberArgs = {
   afterCollection: true,
 };
 
+/** The digits a rounding function keeps after the decimal point, `round(x, n)`. */
+const DIGITS: WholeNumberArgs = {
+  noun: 'digit counts',
+  scalar: (i) => i === 1,
+  vector: (i) => i === 1,
+};
+
 /**
  * Whole-number arguments per function. The size functions are guarded on every
- * instance; the index and dimension functions are rebuilt on a Fraction instance
+ * instance; the others are rebuilt on a Fraction instance
  * only (see {@link FRACTION_WHOLE_NUMBER_FUNCTIONS}).
  */
 const WHOLE_NUMBER_ARGS: Record<string, WholeNumberArgs> = {
@@ -699,6 +700,7 @@ const WHOLE_NUMBER_ARGS: Record<string, WholeNumberArgs> = {
   ones: { noun: SIZES, scalar: EVERY_POSITION, vector: EVERY_POSITION },
   identity: { noun: SIZES, scalar: EVERY_POSITION, vector: EVERY_POSITION },
   resize: { noun: SIZES, vector: (i) => i === 1 },
+  reshape: { noun: SIZES, vector: (i) => i === 1 },
   random: { noun: SIZES, vector: (i) => i === 0 },
   randomInt: { noun: SIZES, scalar: EVERY_POSITION, vector: (i) => i === 0 },
   matrixFromFunction: { noun: SIZES, vector: (i) => i === 0 },
@@ -719,6 +721,10 @@ const WHOLE_NUMBER_ARGS: Record<string, WholeNumberArgs> = {
   variance: DIMENSION,
   cumsum: DIMENSION,
   diff: DIMENSION,
+  round: DIGITS,
+  floor: DIGITS,
+  ceil: DIGITS,
+  fix: DIGITS,
   // `mapSlices(A, dim, callback)`; its former name `apply` shares the factory.
   mapSlices: DIMENSION,
   // concat's dimension is its last argument, after at least one matrix; every other
@@ -731,9 +737,10 @@ const WHOLE_NUMBER_ARGS: Record<string, WholeNumberArgs> = {
 };
 
 /**
- * Functions that take an index or a dimension, rebuilt on a Fraction instance
- * only; their arguments are converted but not size-checked. `concat` is missing
- * because it is size-guarded on every instance, which converts it too.
+ * Functions that take an index, a dimension, a digit count, or sizes that build
+ * nothing new (`reshape`), rebuilt on a Fraction instance only; their arguments are converted
+ * but not size-checked. `concat` is missing because it is size-guarded on every
+ * instance, which converts it too.
  */
 const FRACTION_WHOLE_NUMBER_FUNCTIONS = [
   'index',
@@ -750,7 +757,31 @@ const FRACTION_WHOLE_NUMBER_FUNCTIONS = [
   'cumsum',
   'diff',
   'mapSlices',
+  'reshape',
+  'round',
+  'floor',
+  'ceil',
+  'fix',
 ] as const;
+
+/**
+ * Reject a digit count a rounding function cannot take under numericType "Fraction",
+ * where math.js does not bound one: `round(1/3, n)` writes out `n` digits. As in
+ * number mode, only a Complex takes a negative count. An element-wise call reaches
+ * this once for the whole collection.
+ */
+function roundingGuard(fn: string): Guard {
+  const elements = (x: unknown): unknown[] => [isMatrix(x) ? x.valueOf() : x].flat(Infinity);
+  return ([value, counts]) => {
+    for (const count of elements(counts)) {
+      const digits = count === undefined || isUnit(count) ? 0 : toNumber(count);
+      if (digits < 0 && !elements(value).every(isComplex)) {
+        throw new Error(`${fn}() needs a digit count of 0 or more; got ${digits}.`);
+      }
+      if (digits > MAX_STRING_LENGTH) assertDigits(fn, digits);
+    }
+  };
+}
 
 /** A whole-number Fraction as a number; a non-integer one is rejected with a clear message. */
 function wholeNumber(fn: string, noun: WholeNumberArgs['noun'], value: unknown): unknown {
@@ -863,11 +894,15 @@ function guardFunction(
 }
 
 /**
- * A factory that builds `original`'s function — from its dependencies as
- * {@link GUARDED_DEPENDENCIES} adjusts them — and returns it wrapped by `wrap`.
+ * A factory that builds `original`'s function — from its dependencies as `adjust`,
+ * by default its row in {@link GUARDED_DEPENDENCIES}, changes them — and returns it
+ * wrapped by `wrap`.
  */
-function wrappedFactory(original: MathFactory, wrap: (fn: Impl) => unknown): MathFactory {
-  const adjust = GUARDED_DEPENDENCIES[original.fn] ?? ((deps: Dependencies) => deps);
+function wrappedFactory(
+  original: MathFactory,
+  wrap: (fn: Impl) => unknown,
+  adjust: Adjustment = GUARDED_DEPENDENCIES[original.fn] ?? ((deps) => deps),
+): MathFactory {
   return factory(
     original.fn,
     original.dependencies as never,
@@ -963,8 +998,8 @@ const FACTORY_BASE_NAMES: Record<string, string> = { cumsum: 'CumSum' };
  * `import` is disabled; `mathImport` is the captured original and `factories` is
  * the factory map the instance was created from. Functions are re-imported as
  * lazy factories, so nothing is instantiated until an expression first uses it.
- * On a Fraction instance, the index and dimension functions are rebuilt too, to
- * accept whole-number Fraction indexes and dimensions.
+ * On a Fraction instance, the functions in {@link FRACTION_WHOLE_NUMBER_FUNCTIONS}
+ * are rebuilt too, to accept whole-number Fractions in those positions.
  */
 export function installSizeGuards(
   math: MathJsInstance,
@@ -987,9 +1022,10 @@ export function installSizeGuards(
     name: string,
     guard: Guard | undefined,
     select: (signature: string) => boolean,
+    adjust?: Adjustment,
   ) => {
     const wrap = (fn: Impl) => guardFunction(typed, name, fn, guard, select);
-    functionFactories.push(wrappedFactory(factoryFor(name), wrap));
+    functionFactories.push(wrappedFactory(factoryFor(name), wrap, adjust));
     // Overriding a function drops its expression transform; re-install it guarded
     // too. Clearing the transform first keeps the import lazy — importing over an
     // existing transform makes math.js resolve the new function immediately.
@@ -1000,17 +1036,34 @@ export function installSizeGuards(
   };
 
   const selectAll = () => true;
-  // math.js registers erf as typed('name', …), so even errors inside arrays lose its name.
+  // An empty options object reads the config without changing it.
+  const isFractionInstance = math.config({}).number === 'Fraction';
+  /** math.js builds each ordering around a helper of the same name for two numbers alone. */
+  const exactOrdering = (name: (typeof ORDERINGS)[number]) =>
+    correctDispatch(name, (signatures) => {
+      const numbers = signatures['number, number'] as Comparison | undefined;
+      return numbers ? exactOrderingSignatures(math, name, numbers) : signatures;
+    });
+  const orderings = new Map<string, Adjustment>(
+    isFractionInstance ? ORDERINGS.map((name) => [name, exactOrdering(name)]) : [],
+  );
+  // Rebuilt for its name alone (see GUARDED_DEPENDENCIES).
   functionFactories.push(wrappedFactory(factoryFor('erf'), (fn) => fn));
   for (const [name, guard] of Object.entries(SIZE_GUARDS)) {
     addGuard(name, guard, name === 'multiply' ? selectCollections : selectAll);
   }
   for (const name of BROADCASTING_FUNCTIONS) {
-    addGuard(name, broadcastGuard(name), selectCollections);
+    addGuard(name, broadcastGuard(name), selectCollections, orderings.get(name));
   }
-  // An empty options object reads the config without changing it.
-  if (math.config({}).number === 'Fraction') {
-    for (const name of FRACTION_WHOLE_NUMBER_FUNCTIONS) addGuard(name, undefined, selectAll);
+  if (isFractionInstance) {
+    for (const name of FRACTION_WHOLE_NUMBER_FUNCTIONS) {
+      if (WHOLE_NUMBER_ARGS[name] === DIGITS) {
+        const correct = exactRoundingSignatures(math, name as RoundingFunction);
+        addGuard(name, roundingGuard(name), selectAll, correctDispatch(name, correct));
+      } else {
+        addGuard(name, undefined, selectAll);
+      }
+    }
   }
   for (const [name, operandCount] of Object.entries(LAZY_BROADCASTING_TRANSFORMS)) {
     // Importing over an existing transform deletes it rather than replacing it, so clear it first.
