@@ -24,12 +24,8 @@ import {
   type SymbolNode,
 } from 'mathjs';
 import type { ServerConfig } from '@/config/server-config.js';
-import {
-  complexMagnitude,
-  FractionResultError,
-  fractionFailureIn,
-  isVerifiedComplex,
-} from './fraction-exact.js';
+import { checkedPart, complexMagnitude, isVerifiedComplex } from './complex-rational.js';
+import { FractionResultError, fractionFailureIn } from './fraction-failure.js';
 import {
   callsRoutedFunction,
   canonicalName,
@@ -485,7 +481,8 @@ function scanScalar(value: unknown, scan: ResultScan): void {
 function complexCheck(polar: string | undefined) {
   return (value: unknown) => {
     if (polar && isComplex(value)) {
-      if (polar !== 'arg') complexMagnitude(value);
+      // complex.js returns the magnitude as a float.
+      if (polar !== 'arg') checkedPart(...complexMagnitude(value));
       if (polar !== 'abs' && (value.re < 0 || value.im !== 0)) {
         throw new FractionResultError('fraction_unsupported', 'Irrational complex angle.');
       }
@@ -742,13 +739,14 @@ export class MathService {
    * synonym rename (#24, #42), and yields
    * the names it uses as values that resolve to functions (#38) and any clock call,
    * which only `evaluate` rejects (see {@link CLOCK_FUNCTIONS}). Every operation
-   * starts here, so it also resets the instance's auto unit system (#37).
+   * starts here, so it also resets what an earlier call left behind: the instance's
+   * auto unit system (#37) and decimal.js's precision and rounding (#62).
    */
   private parseExpression(
     expression: string,
     inst: MathInstance,
   ): { tree: MathNode; functionValues: string[]; clockCall: string | undefined } {
-    inst.resetUnitSystem();
+    inst.resetState();
     const reading = readNotation(expression);
     let tree: MathNode;
     try {

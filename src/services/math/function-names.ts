@@ -86,7 +86,9 @@ export function installFunctionNames(mathImport: MathJsInstance['import']): void
     ['typed', 'eigs'],
     ({ typed, eigs }: { typed: MathJsInstance['typed']; eigs: MathJsInstance['eigs'] }) =>
       typed('eigenvalues', {
-        'Array | Matrix': (matrix: Parameters<MathJsInstance['eigs']>[0]) => eigs(matrix).values,
+        // Computing the eigenvectors can fail, or take most of the time, where the values do not.
+        'Array | Matrix': (matrix: Parameters<MathJsInstance['eigs']>[0]) =>
+          eigs(matrix, { eigenvectors: false }).values,
       }),
   );
   mathImport([...valueAliases, eigenvalues] as never);

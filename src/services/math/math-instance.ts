@@ -9,23 +9,22 @@
 
 import {
   all,
-  type BigNumber,
   create,
   type Fraction,
   type MathNode,
   type SimplifyRule,
   type UnitDefinition,
 } from 'mathjs';
+import { installComplexArithmetic } from './complex-exact.js';
 import { createDateFunctions } from './date-functions.js';
-import {
-  installComplexArithmetic,
-  installFractionExact,
-  installMatrixMultinomial,
-} from './fraction-exact.js';
+import { installFractionExact, installMatrixMultinomial } from './fraction-exact.js';
 import { installFunctionNames } from './function-names.js';
 import { createIntegrate } from './integrate.js';
+import type { DecimalClass } from './mathjs-internals.js';
+import { installMatrixPower } from './matrix-power.js';
 import { installSizeGuards } from './size-guard.js';
 import type { NumericType } from './types.js';
+import { installExactUnitValues } from './unit-values.js';
 
 /**
  * Custom units registered during service init. math.js disables `createUnit`
@@ -82,8 +81,8 @@ export interface MathInstance {
   /** Whether an expression name resolves to one of this instance's functions. */
   isFunction: (name: string) => boolean;
   parse: (expr: string) => MathNode;
-  /** Return the auto unit system to its seed, so no earlier call shapes this one's units. */
-  resetUnitSystem: () => void;
+  /** Undo what an earlier call left on this instance or in decimal.js, so every call starts alike. */
+  resetState: () => void;
   /** A scope value in this instance's numeric type, read as the literal of its shortest round-trip decimal. */
   scopeValue: (value: number) => unknown;
   simplify: (expr: MathNode, rules?: SimplifyRule[]) => MathNode;
@@ -173,8 +172,7 @@ function scopeValueReader(
 ): (value: number) => unknown {
   switch (number) {
     case 'BigNumber': {
-      const Decimal = (math as unknown as { BigNumber: new (value: number) => BigNumber })
-        .BigNumber;
+      const Decimal = (math as unknown as { BigNumber: DecimalClass }).BigNumber;
       return (value) => new Decimal(value);
     }
     case 'Fraction':
@@ -229,6 +227,26 @@ function registerCustomUnits(math: ReturnType<typeof create>): () => void {
 }
 
 /**
+ * A function that returns decimal.js to the state it computes from. Inside `sin`,
+ * `ln`, `pow`, and others it raises the constructor's `precision`, changes its
+ * `rounding`, and switches off a module-level flag that makes operations round, then
+ * restores all three at the end with no `finally`. The evaluation timeout can stop a
+ * call in between, and each value left behind reaches every later BigNumber result.
+ * The flag is not exported and every constructor shares it, so this completes a
+ * square root, which always ends by switching it back on.
+ */
+function decimalReset(math: ReturnType<typeof create>): () => void {
+  const Decimal = (math as unknown as { BigNumber: DecimalClass }).BigNumber;
+  const { precision, rounding } = Decimal;
+  const two = new Decimal(2);
+  return () => {
+    Decimal.precision = precision;
+    Decimal.rounding = rounding;
+    two.sqrt();
+  };
+}
+
+/**
  * What a BigNumber argument to `zeta` fails with. math.js sums `zeta`'s series to a
  * length set by `relTol` (12 terms at the default 1e-12), so its BigNumber result is
  * correct to about 7 of the 64 significant digits it returns: `zeta(2)` gives
@@ -266,8 +284,11 @@ export function createMathInstance(number: 'number' | 'BigNumber' | 'Fraction'):
   const math = create(all!, { number });
   // Capture math.import before it's disabled — needed for the imports and guards below.
   const mathImport = math.import.bind(math);
-  if (number === 'Fraction') installComplexArithmetic(math, mathImport);
-  else installMatrixMultinomial(math, mathImport);
+  if (number === 'Fraction') {
+    installComplexArithmetic(math, mathImport);
+    // Before the custom units, whose definitions convert as they are created.
+    installExactUnitValues(math, fractionScopeValue(math.fraction.bind(math)));
+  } else installMatrixMultinomial(math, mathImport);
 
   // fraction.js cannot read exponent notation, so a Fraction-mode literal such as
   // `2e5` fails to parse. The parser converts literals through `numeric`, which it
@@ -300,6 +321,7 @@ export function createMathInstance(number: 'number' | 'BigNumber' | 'Fraction'):
 
   // Must run before createUnit is disabled below.
   const resetUnitSystem = registerCustomUnits(math);
+  const resetDecimal = decimalReset(math);
 
   // Bound what an expression can build from a size argument, a product, a broadcast,
   // a repeated input, an index, or a formatting precision. Installed on the instance,
@@ -308,8 +330,10 @@ export function createMathInstance(number: 'number' | 'BigNumber' | 'Fraction'):
 
   // Exact Fraction results for integer combinatorics and rational roots. After the size
   // guards, so the functions it extends keep theirs; nthRoot, which it rebuilds, is
-  // guarded again (guardBroadcasting).
+  // guarded again (guardBroadcasting). Every instance gets matrix powers that read the
+  // whole exponent, which installFractionExact includes.
   if (number === 'Fraction') installFractionExact(math, mathImport);
+  else installMatrixPower(math, mathImport);
 
   // Date functions and the numeric integrator. Their names are new to math.js, so the
   // import merges nothing and clears no transform, and none needs a size guard: the
@@ -367,7 +391,10 @@ export function createMathInstance(number: 'number' | 'BigNumber' | 'Fraction'):
     parse,
     isFunction: (name) =>
       Object.hasOwn(expressionNames, name) && typeof expressionNames[name] === 'function',
-    resetUnitSystem,
+    resetState: () => {
+      resetUnitSystem();
+      resetDecimal();
+    },
     scopeValue,
     simplify: simplify as MathInstance['simplify'],
     derivative: derivative as MathInstance['derivative'],

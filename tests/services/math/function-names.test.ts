@@ -251,6 +251,15 @@ describe('eigenvalue names (#48)', () => {
     expect(result(expression)).toBe(expected);
   });
 
+  it('returns complex eigenvalues under BigNumber, where their eigenvectors cannot be computed', () => {
+    expect(result('eigenvalues([1, 2; -3, 1])', { numericType: 'BigNumber' })).toBe(
+      '[1 + 2.449489742783178i, 1 - 2.449489742783178i]',
+    );
+    expect(failure('eigs([1, 2; -3, 1])', { numericType: 'BigNumber' }).data?.reason).toBe(
+      'type_mismatch',
+    );
+  });
+
   it('fails as eigs does: Fraction irrational values, a scalar argument', () => {
     expect(failure('eigenvalues([1,2;3,4])', { numericType: 'Fraction' }).data?.reason).toBe(
       'fraction_unsupported',
