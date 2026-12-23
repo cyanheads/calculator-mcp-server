@@ -1,6 +1,6 @@
 # calculator-mcp-server - Directory Structure
 
-Generated on: 2026-12-21 05:33:53
+Generated on: 2026-12-23 06:44:13
 
 ```text
 calculator-mcp-server/
@@ -31,6 +31,7 @@ calculator-mcp-server/
 │   ├── 0.5.x/
 │   ├── 0.6.x/
 │   ├── 0.7.x/
+│   ├── 0.8.x/
 │   └── template.md
 ├── claude-plans/
 ├── docs/
@@ -157,21 +158,48 @@ calculator-mcp-server/
 │   │           └── calculate.tool.ts
 │   ├── services/
 │   │   └── math/
+│   │       ├── checked-arithmetic.ts
+│   │       ├── complex-exact.ts
+│   │       ├── complex-rational.ts
+│   │       ├── complex-rounding.ts
 │   │       ├── date-functions.ts
+│   │       ├── dyadic-power.ts
+│   │       ├── exact-comparison.ts
+│   │       ├── exact-eigs.ts
+│   │       ├── exact-elimination.ts
+│   │       ├── exact-expm.ts
+│   │       ├── exact-integers.ts
+│   │       ├── exact-matrix.ts
+│   │       ├── exact-norm.ts
+│   │       ├── exact-pinv.ts
+│   │       ├── exact-polynomial.ts
+│   │       ├── exact-scalar.ts
+│   │       ├── exact-singular-value.ts
+│   │       ├── exact-spectrum.ts
 │   │       ├── fraction-exact.ts
+│   │       ├── fraction-failure.ts
 │   │       ├── function-names.ts
 │   │       ├── help-content.ts
 │   │       ├── integrate.ts
+│   │       ├── lazy-factory.ts
 │   │       ├── math-instance.ts
 │   │       ├── math-service.ts
+│   │       ├── mathjs-internals.ts
+│   │       ├── matrix-power.ts
+│   │       ├── modular-matrix.ts
 │   │       ├── notation.ts
+│   │       ├── number-arithmetic.ts
+│   │       ├── remainder.ts
 │   │       ├── size-guard.ts
-│   │       └── types.ts
+│   │       ├── types.ts
+│   │       ├── unit-power.ts
+│   │       └── unit-values.ts
 │   └── index.ts
 ├── tests/
 │   ├── config/
 │   │   └── server-config.test.ts
 │   ├── helpers/
+│   │   ├── evaluate.ts
 │   │   ├── expect-linear.ts
 │   │   └── markdown.ts
 │   ├── mcp-server/
@@ -188,14 +216,28 @@ calculator-mcp-server/
 │       └── math/
 │           ├── fixtures/
 │           │   └── python-dates.json
+│           ├── checked-arithmetic.test.ts
+│           ├── complex-exact.test.ts
+│           ├── complex-rounding.test.ts
 │           ├── date-functions.test.ts
 │           ├── dispatch.test.ts
+│           ├── exact-comparison.test.ts
+│           ├── exact-eigs.test.ts
+│           ├── exact-elimination.test.ts
+│           ├── exact-expm.test.ts
+│           ├── exact-norm.test.ts
+│           ├── exact-pinv.test.ts
+│           ├── exact-polynomial.test.ts
 │           ├── fraction-exact.test.ts
+│           ├── fraction-failure.test.ts
 │           ├── function-names.test.ts
 │           ├── integrate.test.ts
 │           ├── math-service.test.ts
+│           ├── matrix-power.test.ts
 │           ├── notation.test.ts
-│           └── size-guard.test.ts
+│           ├── remainder.test.ts
+│           ├── size-guard.test.ts
+│           └── unit-values.test.ts
 ├── .dockerignore
 ├── .env.example
 ├── .gitattributes

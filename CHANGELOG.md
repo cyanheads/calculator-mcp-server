@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.8.0](changelog/0.8.x/0.8.0.md) — 2026-12-22 · ⚠️ Breaking
+
+Fraction mode returns exact results for more norms, eigenvalues, polynomial roots, matrix functions and unit conversions, and no longer passes a rounded value off as exact. Breaking: an irrational value now fails when it is computed, even inside round, ceil, size or typeOf.
+
 ## [0.7.1](changelog/0.7.x/0.7.1.md) — 2026-12-20
 
 Fraction mode computes `inv`, `pinv`, `det`, `lup` and `lusolve` of complex matrices up to 32×32 with exact intermediates again, and complex `expm` is exact when A³ is zero.
