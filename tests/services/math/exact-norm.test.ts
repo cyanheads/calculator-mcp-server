@@ -32,6 +32,8 @@ describe('norm under Fraction', () => {
     'norm([100000000+i,0;0,1])',
     'norm([100000000+i,0;0,1],number(2))',
     'norm([100000000+i,0,0;0,1,0;0,0,1])',
+    // √(π² + 1), where π has no Fraction value: its squares are summed in floats.
+    'floor(norm([pi,i]))',
   ])('refuses the irrational norm in %s', (expression) => {
     expect(failure(expression).reason).toBe('fraction_unsupported');
   });
@@ -118,8 +120,14 @@ describe('norm under Fraction', () => {
     // So does a norm that a Complex computed from one goes into, and no other.
     ['round(norm([i*pi,1],"inf"))', '3', 'number'],
     ['round(norm([i*pi,0;0,1]))', '3', 'number'],
-    ['norm([number(1.5)*i,number(2)*i])*2', '5/1', 'Fraction'],
+    ['norm([number(1.5)*i,number(2)*i])*number(2)', '5', 'number'],
     ['norm([i*pi,7/2],"inf")', '7/2', 'Fraction'],
+    // The sum of the floats 0.1 and 0.2 lies between two floats.
+    ['round(norm([i*number(0.1),i*number(0.2)],1)*number(10))', '3', 'number'],
+    // Beside a Fraction, a simple fraction stays one: the float 3.5 is 7/2 itself.
+    ['norm([number(3.5)*i,0])', '7/2', 'Fraction'],
+    ['norm([number(4.5)*i,6],"fro")', '15/2', 'Fraction'],
+    ['norm([number(3.5)*i,1;0,0],"inf")', '9/2', 'Fraction'],
   ])('%s → %s (%s)', (expression, result, resultType) => {
     expect(evaluate(expression)).toEqual({ result, resultType });
   });
@@ -144,6 +152,10 @@ describe('norm under Fraction', () => {
     ['norm([3,4],pi)', 'fraction_unsupported'],
     ['norm([i*pi])', 'fraction_unsupported'],
     ['norm([i*pi,1],1)', 'fraction_unsupported'],
+    // The float nearest to 1/3 is 6004799503160661/2^54.
+    ['norm([number(1/3)*i,0])', 'fraction_unsupported'],
+    // The floats 0.7 and 0.3 add up to 1 − 2^-54, whose nearest float is 1.
+    ['norm([i*number(0.7),i*number(0.3)],1)', 'fraction_unsupported'],
     // √1803 is the float nearest to 224263800/5281549, and 94906267² rounds past 2^53.
     ['norm([sqrt(number(1803))])', 'fraction_unsupported'],
     ['norm([number(94906267)*number(94906267)])', 'fraction_unsupported'],
@@ -337,6 +349,8 @@ describe('spectral norm under Fraction', () => {
     'ceil(norm([1,i;1,1]))',
     // 10^20 + 5·10^-21: nearer to an integer than any float can show.
     'norm([10^20,0;1,0])',
+    // √(25k² + 2) for k = 17·10^14: a float reads it as 5k, the length of the first column.
+    'norm([51*10^14,68*10^14,-1;68*10^14,-51*10^14,1;0,0,0])',
   ])('refuses %s before anything can round it', (expression) => {
     expect(failure(expression).reason).toBe('fraction_unsupported');
   });

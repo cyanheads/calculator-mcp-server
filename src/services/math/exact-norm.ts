@@ -29,7 +29,7 @@ import {
 } from './complex-rational.js';
 import { absolute, bitLength, exactIntegerRoot, integerRootFloor, log2 } from './exact-integers.js';
 import { gcd, lcm } from './exact-matrix.js';
-import { exactScalars, type SignedRatio } from './exact-scalar.js';
+import { exactScalars, isSimple, type SignedRatio } from './exact-scalar.js';
 import { type IntegerEntry, integerSpectralNorm } from './exact-singular-value.js';
 import { FractionResultError } from './fraction-failure.js';
 import {
@@ -158,11 +158,15 @@ export function exactNormSignatures(
   };
   /**
    * A norm as a Fraction, or as a number when it is a safe integer and no entry was a
-   * Fraction, or when a rounded float went into it.
+   * Fraction. One that a rounded float went into is a number, except a simple fraction
+   * beside a Fraction entry: nothing rounded in the 7/2 of `[number(3.5)*i, 0]`.
    */
   const settle = ({ n, d, fraction, rounded }: NormValue): number | Fraction => {
-    if (rounded) return exact.roundedValue(n, d);
-    return fraction ? new FractionType(n, d) : exact.realValue(n, d);
+    if (fraction) {
+      const value = new FractionType(n, d);
+      if (!rounded || isSimple(value)) return value;
+    }
+    return rounded ? exact.roundedValue(n, d) : exact.realValue(n, d);
   };
 
   const collectionNorm = (input: MathArray | Matrix, order?: unknown) => {
