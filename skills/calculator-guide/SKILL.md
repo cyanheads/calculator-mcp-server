@@ -4,7 +4,7 @@ description: Gates and recipes for the calculate tool. Which numericType answers
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.0"
+  version: "1.1"
 ---
 
 ## Scope
@@ -25,7 +25,7 @@ Physical constants evaluate as units: `speedOfLight` → `299792458 m / s`, `ele
 | Question | numericType | Measured |
 |:---------|:------------|:---------|
 | An exact integer: a count, binomial, factorial, power, or remainder | `"Fraction"`, then drop the `/1` | `nCr(100, 50)` → `100891344545564193334812497256/1`. Under `"BigNumber"` the same digits print as `1.00891344545564193334812497256e+29` |
-| An exact probability or ratio | `"Fraction"` | `3744 / combinations(52, 5)` → `6/4165`. `round(x, n)` fails under it with `fraction_unsupported`; for the decimal, rerun under `"BigNumber"` with `precision: 10`: `6/4165` → `0.00144057623` |
+| An exact probability or ratio | `"Fraction"` | `3744 / combinations(52, 5)` → `6/4165`. `round(x, n)` returns a fraction too: `round(6/4165, 5)` → `9/6250`. For the decimal, rerun under `"BigNumber"` with `precision: 10`: `6/4165` → `0.00144057623` |
 | Money: payments, interest, totals | `"number"`, rounded with `round(x, 2)` | `precision` counts significant digits, not decimal places: `382633.47` with `precision: 4` → `382600`. Under `"Fraction"` the 360-period payment above is an exact fraction thousands of digits long |
 | A value past float range, or more digits than a float holds | `"BigNumber"` with `precision` | `1 - permutations(365, 23) / 365^23` with `precision: 10` → `0.5072972343` |
 
@@ -43,7 +43,7 @@ Physical constants evaluate as units: `speedOfLight` → `299792458 m / s`, `ele
 - **Check `det` under `"Fraction"` before calling a `lusolve` solution unique.** A singular system that has solutions returns one of them, with the free variables set to 0 and no error: `lusolve([1, 2; 2, 4], [3; 6])` → `[[3], [0]]`, while `det([1, 2; 2, 4])` under `"Fraction"` → `0/1`. Confirm a solution by back-substitution: `[2, 1; 1, 3] * lusolve([2, 1; 1, 3], [3; 5]) - [3; 5]` → `[[0], [-8.881784197001252e-16]]`.
 - **Report a sample standard deviation or variance only for two or more values.** `std([5])` → `0` and `variance([5])` → `0`, though the n − 1 statistic is undefined for one value.
 - **Convert a temperature difference unitless.** A `degC` or `degF` value converts as a reading: `(30 degC - 20 degC) to degF` → `50 degF`. A 10 °C difference is 18 °F: `(30 - 20) * 9/5` → `18`.
-- **Past six significant digits, check the unit definition.** `1 acre to ft^2` → `43560.0385089659 ft^2` (the acre is defined as 43,560 ft²); `1 eV to J` → `1.602176565e-19 J`, so use `elementaryCharge` for the SI value; `1 mmHg to Pa` → `133.322 Pa`; `ton` is the US short ton (`1 ton to kg` → `907.18474 kg`; metric is `tonne`).
+- **Past ten significant digits, check the unit definition.** `1 psi to Pa` → `6894.75729276459 Pa`, while `1 lbf/in^2 to Pa` → `6894.757293168361 Pa`; `1 hp to W` → `745.6998715386 W`, while `550 ft lbf/s to W` → `745.6998715822702 W`. `ton` is the US short ton (`1 ton to kg` → `907.18474 kg`; metric is `tonne`).
 - **Bound the tail before quoting an integral over an infinite range.** A finite cutoff drops the tail:
   - `integrate(1/(1+x^2), x, 0, 1e6)` → `1.570795326794897`, against `pi/2` → `1.5707963267948966`.
   - `integrate(sin(x)/x, x, 0, 100)` → `1.5622254668890563`.

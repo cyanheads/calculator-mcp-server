@@ -89,9 +89,16 @@ const EXAMPLE_OPTIONS: Record<string, CallOptions> = {
   'inv([1, 0, 0; 0, 1, 0; 0, 3-i, 1]) => [[1, 0, 0], [0, 1, 0], [0, -3 + i, 1]]': {
     numericType: 'Fraction',
   },
-  'expm([0, 0, 0; 1+i, 0, 0; 2, 1-i, 0]) => [[1, 0, 0], [1 + i, 1, 0], [3, 1 - i, 1]]': {
+  'polynomialRoot(-1, 0, 4) => [1/2, -1/2]': { numericType: 'Fraction' },
+  'abs((3+4i)/2) => 5/2': { numericType: 'Fraction' },
+  'pinv([1, 1; 1, 1]) => [[1/4, 1/4], [1/4, 1/4]]': { numericType: 'Fraction' },
+  'eigenvalues([1/2, 1/3; 1/3, 1/2]) => [1/6, 5/6]': { numericType: 'Fraction' },
+  'eigs([2, 1; 1, 2]).values => [1, 3]': { numericType: 'Fraction' },
+  'expm([0, 1, 0; 0, 0, 1; 0, 0, 0]) => [[1/1, 1/1, 1/2], [0/1, 1/1, 1/1], [0/1, 0/1, 1/1]]': {
     numericType: 'Fraction',
   },
+  'expm([0, i; 0, 0]) => [[1, i], [0, 1]]': { numericType: 'Fraction' },
+  'norm([3i, 4i, 0; 4i, 3i, 0; 0, 0, i]) => 7': { numericType: 'Fraction' },
   '3*x**2 + 5*x => 6 * x + 5': { operation: 'derivative', variable: 'x' },
   'log(1000, 10) => 3': { precision: 10 },
   '100 celsius to fahrenheit => 212 fahrenheit': { precision: 6 },
@@ -108,6 +115,8 @@ const EXAMPLE_OPTIONS: Record<string, CallOptions> = {
   '[1, 2, 3][2] => 2/1': { numericType: 'Fraction' },
   'sum([1, 2; 3, 4], 1) => [4/1, 6/1]': { numericType: 'Fraction' },
   '30 deg to rad => 191068/364913 rad': { numericType: 'Fraction' },
+  '1 gallon to in^3 => 231/1 in^3': { numericType: 'Fraction' },
+  'round(-5/2) => -2/1': { numericType: 'Fraction' },
   '2x + 3x => 5 * x': { operation: 'simplify' },
   'sin(x)^2 + cos(x)^2 => 1': { operation: 'simplify' },
   '(x^2 - 1) / (x - 1) => (x ^ 2 - 1) / (x - 1)': { operation: 'simplify' },

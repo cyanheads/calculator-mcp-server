@@ -1476,6 +1476,33 @@ describe('failure classification by stage (#29)', () => {
     expect(svc.simplifyExpression('2x + 3x').result).toBe('5 * x');
   });
 
+  it('starts every BigNumber calculation from the configured precision after timeouts', () => {
+    const svc = new MathService({
+      maxExpressionLength: 1000,
+      evaluationTimeoutMs: 50,
+      maxResultLength: 100_000,
+    });
+    const slow = 'sum(map(range(1, 1e4), f(x) = sin(x)^2 + cos(x)^2))';
+    const third = `0.${'3'.repeat(64)}`;
+    // A product rounds only while decimal.js's own flag is on; a quotient always rounds.
+    const product = '0.04761904761904761904761904761904761904761904761904761904761904763';
+    for (let round = 0; round < 8; round++) {
+      expectMcpError(
+        () => svc.evaluateExpression(slow, undefined, undefined, 'BigNumber'),
+        JsonRpcErrorCode.Timeout,
+        'evaluation_timeout',
+      );
+      expect(svc.evaluateExpression('1/3 * (1/7)', undefined, undefined, 'BigNumber').result).toBe(
+        product,
+      );
+      expect(svc.evaluateExpression('1/3', undefined, undefined, 'BigNumber').result).toBe(third);
+      for (const mode of ['number', 'Fraction'] as const) {
+        const expression = 'bignumber(1)/bignumber(3) * (bignumber(1)/bignumber(7))';
+        expect(svc.evaluateExpression(expression, undefined, undefined, mode).result).toBe(product);
+      }
+    }
+  });
+
   it('classifies a failing derivative after a clean parse as evaluation_failed', () => {
     expect(reasonOf('floor(x)', { operation: 'derivative', variable: 'x' })).toBe(
       'evaluation_failed',
@@ -2100,7 +2127,7 @@ describe('Fraction-mode results that picked up a float (#35)', () => {
     const numericType = calculateTool.input.shape.numericType.description ?? '';
     expect(numericType).toContain('number(x), random()');
     expect(numericType).toContain(
-      'A unit conversion with an irrational factor (30 deg to rad) returns a close rational approximation',
+      'one with an irrational factor (30 deg to rad) returns a close rational approximation',
     );
     expect(reasonOf('random()', fraction)).toBe('fraction_unsupported');
     expect(reasonOf('number(1/2)', fraction)).toBe('fraction_unsupported');
