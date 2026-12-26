@@ -4,7 +4,7 @@ description: Gates and recipes for the calculate tool. Which numericType answers
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.1"
+  version: "1.2"
 ---
 
 ## Scope
@@ -35,7 +35,7 @@ Physical constants evaluate as units: `speedOfLight` → `299792458 m / s`, `ele
   - `mod(2^100, 7)` gives `2`, but so does `mod(2^100 + 1, 7)`. The addition loses the 1 before the remainder is computed. Under `"Fraction"` the second expression gives `3/1`.
   - `2^64` → `18446744073709552000`.
 
-  Rerun under `"Fraction"` before stating an exact integer.
+  Rerun under `"Fraction"` before stating an exact integer. Remove `number(...)` around rational inputs first. It forces a float conversion even in Fraction mode. For example, `floor(number(2^50 + 0.25) * number(3))` fails with `fraction_unsupported` because the product would round up before `floor` runs. Use `floor((2^50 + 0.25) * 3)` to get `3377699720527872/1`.
 - **Never read `==` or `equal` as proof of equality.** Under `"number"` and `"BigNumber"` they compare within a tolerance: `1 + 1e-13 == 1` → `true`, `1e-20 == 2e-20` → `true`. Evaluate the difference instead: `(1 + 1e-13) - 1` → `9.992007221626409e-14`. Or compare rational inputs under `"Fraction"`, where `1 + 1e-13 == 1` → `false`.
 - **Don't read a simplify that stops short of `0` as proof two expressions differ.** `unchanged: false` doesn't mean the simplifier finished: `(a+b)^2 - (a^2 + 2a*b + b^2)` → `(a + b) ^ 2 - 2 * a * b - (a ^ 2 + b ^ 2)` with `unchanged: false`. Evaluate the difference at two or three points other than 0 and 1:
   - Under `"Fraction"` with rational scope values the check is exact: scope `{ "a": 3, "b": 7 }` → `0/1`. Any nonzero value there proves the expressions differ.
