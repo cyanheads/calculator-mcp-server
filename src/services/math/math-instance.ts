@@ -22,6 +22,7 @@ import { installFunctionNames } from './function-names.js';
 import { createIntegrate } from './integrate.js';
 import type { DecimalClass } from './mathjs-internals.js';
 import { installMatrixPower } from './matrix-power.js';
+import { numericPinv } from './numeric-pinv.js';
 import { installSizeGuards } from './size-guard.js';
 import type { NumericType } from './types.js';
 import { installExactUnitValues } from './unit-values.js';
@@ -333,7 +334,10 @@ export function createMathInstance(number: 'number' | 'BigNumber' | 'Fraction'):
   // guarded again (guardBroadcasting). Every instance gets matrix powers that read the
   // whole exponent, which installFractionExact includes.
   if (number === 'Fraction') installFractionExact(math, mathImport);
-  else installMatrixPower(math, mathImport);
+  else {
+    installMatrixPower(math, mathImport);
+    mathImport([numericPinv()] as never, { override: true });
+  }
 
   // Date functions and the numeric integrator. Their names are new to math.js, so the
   // import merges nothing and clears no transform, and none needs a size guard: the
