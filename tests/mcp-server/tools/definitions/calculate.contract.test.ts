@@ -327,6 +327,28 @@ describe('calculate response contract', () => {
 
   describe('declared failure reasons on the wire', () => {
     it.each([
+      ['floor(number(2^50 + 0.25) * number(3))', 'floor((2^50 + 0.25) * 3)', '3377699720527872/1'],
+      ['ceil(number(2^50 + 0.25) * number(3))', 'ceil((2^50 + 0.25) * 3)', '3377699720527873/1'],
+    ])('keeps rational inputs exact when retrying %s', async (expression, retry, expected) => {
+      const numericType = 'Fraction';
+      const guidance = 'remove number(...)';
+      const response = await runToolContract(calculateTool, { expression, numericType });
+      expect(response.structuredContent).toMatchObject({
+        error: {
+          message: expect.stringContaining('float step'),
+          data: {
+            reason: 'fraction_unsupported',
+            recovery: { hint: expect.stringContaining(guidance) },
+          },
+        },
+      });
+      expect(textOf(response)).toContain(guidance);
+      const exact = await runToolContract(calculateTool, { expression: retry, numericType });
+      expect(exact.structuredContent).toMatchObject({ result: expected });
+      expect(textOf(exact)).toContain(`Result: ${expected}`);
+    });
+
+    it.each([
       {
         input: { expression: 'derivative("0.2*x + 5", "x")' },
         reason: 'operation_as_function',

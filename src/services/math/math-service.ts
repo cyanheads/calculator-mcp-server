@@ -159,7 +159,7 @@ const FLOAT_TO_FRACTION_ERROR =
 
 /** `fraction_unsupported` message for a function Fraction mode cannot compute. */
 const FRACTION_FUNCTION_MESSAGE =
-  'numericType "Fraction" cannot compute this expression: its result has no exact rational value (e.g. sqrt(2), sin(1), log(3)), a complex step cannot be verified exactly with 64-bit float components, or it calls a function Fraction mode cannot compute, even for a rational result (e.g. log2(8), stirlingS2(5, 2)). Retry with numericType "number" or "BigNumber".';
+  'numericType "Fraction" cannot verify this expression. Its result has no exact rational value (e.g. sqrt(2), sin(1), log(3)), a float step would round to an integer, a complex step cannot be verified exactly with 64-bit float components, or it calls a function Fraction mode cannot compute, even for a rational result (e.g. log2(8), stirlingS2(5, 2)). For exact arithmetic, remove number(...) around rational inputs. Retry with numericType "number" or "BigNumber" for an approximation.';
 
 /** `undefined_result` message: a non-finite value, or a Fraction division by zero. */
 const UNDEFINED_RESULT_MESSAGE =
@@ -1140,6 +1140,7 @@ function undefinedResult(numericType: NumericType | undefined): McpError {
  * literals, so `content[]` renders them as code rather than escaped text.
  */
 export const CONTRACT_HINT_CODE = {
+  fraction_unsupported: ['number(...)'],
   type_mismatch: ['5 kg + 3 kg', 'number(5 kg, "kg") + 3'],
   expression_too_deep: ['sum([…])', 'prod([…])'],
 } as const;

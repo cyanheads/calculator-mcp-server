@@ -60,11 +60,31 @@ import { installUnitPowers } from './unit-power.js';
 
 /**
  * Magnitude where IEEE 754 binary64 has at most 3 fractional bits (ULP >= 1/8), so
- * fractional parts of non-integer products and powers (such as half-integer squares/cubes)
+ * fractional parts of non-integer sums, products and powers (such as half-integer squares/cubes)
  * round onto safe integers. Normal-scale cancellations like `(1/pi) * pi`, `1.5 * (2/3)`,
  * and `cube(cbrt(2))` remain below this threshold.
  */
 const ROUNDED_INTEGER_FLOOR = 2 ** 49;
+
+/**
+ * A non-integral binary float has an odd numerator over a power of two. A product
+ * is integral only if the other factor cancels that full denominator. For a sum,
+ * subtracting the larger-magnitude addend recovers the smaller one exactly iff
+ * there was no rounding (FastTwoSum).
+ */
+function isExactInteger(
+  name: 'addScalar' | 'subtractScalar' | 'multiplyScalar',
+  x: number,
+  y: number,
+  result: number,
+): boolean {
+  if (name === 'multiplyScalar') {
+    if (Number.isInteger(x)) return BigInt(x) % binaryScale(y) === 0n;
+    return Number.isInteger(y) && BigInt(y) % binaryScale(x) === 0n;
+  }
+  const addend = name === 'subtractScalar' ? -y : y;
+  return Math.abs(x) >= Math.abs(addend) ? result - x === addend : result - addend === x;
+}
 
 /** Minimal Unit shape used when forwarding Unit scalar addition/subtraction. */
 interface UnitScalar {
@@ -123,15 +143,11 @@ export function installComplexArithmetic(
       : x.re === y.re && x.im === y.im;
   const ofNumbers = (name: string) =>
     (namespace[name] as TypedFunction).signatures['number,number'] as Comparison;
-  const exactEqualNumber = exactOnWholeNumbers('equalScalar', ofNumbers('equalScalar'));
   mathImport(
     {
       equalScalar: extend('equalScalar', {
         'Complex,Complex': equal,
-        'number,number': (x: unknown, y: unknown) =>
-          typeof x === 'number' && typeof y === 'number'
-            ? exactEqualNumber(x, y)
-            : (namespace.equalScalar as TypedFunction)(x, y),
+        'number,number': exactOnWholeNumbers(math, 'equalScalar', ofNumbers('equalScalar')),
       }),
     },
     { override: true },
@@ -200,7 +216,7 @@ export function installComplexArithmetic(
    * `multiply`, `matAlgo*`) can feed a promoted Fraction back into these implementations, so
    * any non-number operand delegates back to the full typed function.
    *
-   * At magnitudes >= 2^49 (ULP >= 1/8), non-integer float products lose fractional bits and
+   * At magnitudes >= 2^49 (ULP >= 1/8), non-integer float results lose fractional bits and
    * can round onto a safe integer (e.g. `67108864.5 * 67108864.5` rounding `.25` to
    * `4503599694479360`), which downstream arithmetic would promote as exact. Reject those
    * while leaving normal-scale products like `(1/pi) * pi` and `1.5 * (2/3)` intact.
@@ -221,17 +237,13 @@ export function installComplexArithmetic(
           : new FractionType(bigOp(BigInt(x), BigInt(y)));
       }
       if (
-        name === 'multiplyScalar' &&
         Math.abs(result) >= ROUNDED_INTEGER_FLOOR &&
         Number.isSafeInteger(result) &&
-        Number.isFinite(x) &&
-        Number.isFinite(y) &&
-        !Number.isInteger(x) &&
-        !Number.isInteger(y)
+        !isExactInteger(name, x, y, result)
       ) {
         throw new FractionResultError(
           'fraction_unsupported',
-          'Float product rounded a non-integer value to a safe integer.',
+          `${name} rounded a non-integer value to a safe integer.`,
         );
       }
       return result;
@@ -272,7 +284,7 @@ export function installComplexArithmetic(
       return res;
     }) as Impl;
   // Both capture math.js's own functions, so they are built before the import below.
-  const normSignatures = exactNormSignatures(math, exact);
+  const { normSignatures, schur } = exactNormSignatures(math, exact);
   const polynomialRoot = exactPolynomialRoot(math);
   mathImport(
     {
@@ -359,6 +371,9 @@ export function installComplexArithmetic(
       factories.createMultiply,
       factories.createDivide,
       factories.createDot,
+      // Replacing schur resolves the old schur and its qr. Rebuild qr last so
+      // it picks up the Fraction sqrt when the new schur first runs.
+      schur,
       factories.createQr,
     ] as never,
     { override: true },

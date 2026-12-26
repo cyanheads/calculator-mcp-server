@@ -563,6 +563,10 @@ describe('functions whose output can outgrow their inputs', () => {
       'matrixFromColumns()',
     ],
     ['size(map(transpose([range(1, 2000)]), range(1, 2000), add))', 'map()'],
+    [
+      'size(matrix(zeros(1001, 1), "dense", "number") != matrix(ones(1, 1000), "dense", "number"))',
+      'unequal()',
+    ],
     ['size(map(transpose([range(1, 2000)]), range(1, 2000), f(a, b) = a))', 'map()'],
   ])('rejects %s before building it', (expression, fn) => {
     const { error, cpuMs } = timedFailure(expression);
@@ -581,6 +585,37 @@ describe('functions whose output can outgrow their inputs', () => {
 });
 
 describe('guarded functions keep their math.js behavior', () => {
+  const x = 'matrix([9007199254740993], "dense", "number")';
+  const two = 'matrix([2], "dense", "number")';
+  const v = 'matrix([134217729,1], "dense", "number")';
+  it.each([
+    [`${x} - ${two}`, '[9007199254740991]'],
+    [`${x} .* ${two}`, '[18014398509481986]'],
+    [`${x} ./ ${two}`, '[4503599627370496.5]'],
+    [`${x} .^ ${two}`, '[8.1129638414606699710187514626049e+31]'],
+    [`${x} % ${two}`, '[1]'],
+    [`dot(${v}, ${v})`, '18014398777917442'],
+    [`${v} * transpose([${v}])`, '[18014398777917442]'],
+    [`${v} * matrix([134217729;1],"dense","number")`, '[18014398777917442]'],
+    ['nthRoot(matrix([9007199254740993^2],"dense","number"),number(2))', '[9007199254740993]'],
+    [`gcd(${x}, ${two})`, '[1]'],
+    [`lcm(${x}, ${two})`, '[18014398509481986]'],
+    [`${x} & ${two}`, '[0]'],
+    [`${x} | ${two}`, '[9007199254740995]'],
+    [`bitXor(${x}, ${two})`, '[9007199254740995]'],
+    [`${x} << ${two}`, '[36028797018963972]'],
+    [`${x} >> ${two}`, '[2251799813685248]'],
+    [`atan2(${x}, ${two})`, '[1.570796326794896397186716766608468009275539238143321830692848852]'],
+  ])('dispatches tagged arithmetic by entry type in %s', (expression, result) => {
+    expect(evaluate(expression, 'BigNumber').result).toBe(result);
+  });
+
+  it('dispatches tagged arithmetic to exact Fraction roots and remainders', () => {
+    const root = 'nthRoot(matrix([9007199254740993^2],"dense","number"),number(2))';
+    expect(evaluate(root, 'Fraction').result).toBe('[9007199254740993/1]');
+    expect(evaluate(`${x} % ${two}`, 'Fraction').result).toBe('[1/1]');
+  });
+
   it.each([
     ['range(1, 3)', '[1, 2, 3]'],
     ['range(0, 10, 5)', '[0, 5, 10]'],

@@ -715,6 +715,42 @@ describe('plain-number arithmetic and float conversions under Fraction', () => {
     expect(evaluate(expression).result).toBe(expected);
   });
 
+  it.each([
+    ['number(2^50+0.5) * number(2)', '2251799813685249'],
+    ['number(-8) * number(2^49+0.125)', '-4503599627370497'],
+    ['number(2^50+0.25) + number(2^50+0.75)', '2251799813685249'],
+    ['number(2^50+0.25) - number(-2^50-0.75)', '2251799813685249'],
+    ['number(2^49-1) + number(1/64)', '562949953421311'],
+  ])('keeps exact large integers and below-threshold rounding in %s', (expression, result) => {
+    expect(evaluate(expression)).toEqual({ result, resultType: 'number' });
+  });
+
+  it.each([
+    'number(2^50+0.25) * number(3)',
+    'number(-3) * number(2^50+0.25)',
+    'number(2^49+0.125) * number(6)',
+    'number(-6) * number(2^49+0.125)',
+    'dot(number([2^50+0.25]), number([3]))',
+    'number([2^50+0.25]) .* number([3])',
+    'number(2^50+0.25) + number(2^50)',
+    'number(2^50+0.25) - number(-2^50)',
+    'number(2^49) - number(1/64)',
+    'number(1/64) + number(2^49)',
+    'number(2^50+0.25) + number(2^50+0.5)',
+    'number(2^49+0.125) * number(6) == number(3377699720527873)',
+  ])('refuses a rounded integer before returning or reusing it in %s', async (expression) => {
+    const bad = await runToolContract(calculateTool, { expression, numericType: 'Fraction' });
+    expect(bad.structuredContent).toMatchObject({
+      error: {
+        data: {
+          reason: 'fraction_unsupported',
+          recovery: { hint: expect.stringContaining('numericType "number" or "BigNumber"') },
+        },
+      },
+    });
+    expect(textOf(bad)).toContain('reason fraction_unsupported');
+  });
+
   it('enforces pow digit limits when promoting safe integers', () => {
     const { reason, message, cpuMs } = failure('number(2)^number(10000000)');
     expect(reason).toBe('result_too_large');

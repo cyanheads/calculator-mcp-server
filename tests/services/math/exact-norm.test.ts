@@ -458,6 +458,54 @@ describe('spectral norm under Fraction', () => {
   }, 60_000);
 });
 
+describe('plain-number norm fallback under Fraction', () => {
+  it.each([
+    ['norm([number(1)-number(2^-53),number(2^-53)],number(1))', '1'],
+    ['norm([number(1),number(2^-54)],"inf")', '1'],
+    ['norm([pi,4],"inf")', '4/1'],
+    ['norm([pi,0],"-inf")', '0/1'],
+    ['norm([pi,number(4),4],"inf")', '4'],
+    ['norm([pi,4,number(4)],"inf")', '4/1'],
+    ['norm([number(2^54),number(2)],"-inf")', '2'],
+    ['norm([number(1),number(0)],pi)', '1'],
+    ['norm([number(1),number(0);number(0),number(2^-54)])', '1'],
+    ['norm([number(1),number(0);number(0),number(2^-54)],"inf")', '1'],
+    ['floor(norm([pi,pi]))', '4'],
+    ['norm([number(0),pi],"-inf")', '0'],
+    // Subtract before scaling. math.js floor/ceil themselves tolerate a one-ulp difference.
+    ['(norm([number(1),number(1)+number(2^-52)],"inf")-number(1))*number(2^52)', '1'],
+    ['(norm([number(1)+number(2^-52),number(1)],"inf")-number(1))*number(2^52)', '1'],
+    ['(norm([number(1),number(1)-number(2^-53)],"-inf")-number(1))*number(2^52)*number(2)', '-1'],
+    ['(norm([number(1)-number(2^-53),number(1)],"-inf")-number(1))*number(2^52)*number(2)', '-1'],
+  ])('keeps the exact sum or first extremum of %s', (expression, result) => {
+    expect(evaluate(expression).result).toBe(result);
+  });
+
+  it.each([
+    'norm([number(1)-number(2^-53),number(2^-26)])',
+    'norm([number(0.7)+number(2^-52),number(0.3)-number(2^-52)],number(1))',
+    'norm([number(1),number(2^-54)],number(1))',
+    'norm([number(1);number(2^-54)],number(1))',
+    'norm([number(1),number(2^-54);number(0),number(0)],"inf")',
+    'norm([number(1),number(2^-54);number(0),number(0)],"fro")',
+    'norm([number(1),number(2^-54);number(0),number(0)])',
+    // 2^-54 alone is discarded as zero by sparse(), so raise both terms by 2^20.
+    'norm(sparse([number(2^20),number(2^-34);number(0),number(0)]),"inf")',
+    'norm([number(1),number(2^-54)],number(3))',
+    'norm([number(1),number(2^-54)],pi)',
+    'norm([number(1),number(2^-54)],number(1)+number(2^-52))',
+  ])('refuses a rounded integer from %s before ceil', async (norm) => {
+    const response = await runToolContract(calculateTool, {
+      expression: `ceil(${norm})`,
+      numericType: 'Fraction',
+    });
+    expect(response.structuredContent).toMatchObject({
+      error: { data: { reason: 'fraction_unsupported', recovery: { hint: expect.any(String) } } },
+    });
+    expect(textOf(response)).toContain('reason fraction_unsupported');
+  });
+});
+
 describe('norm through the calculate tool, under Fraction', () => {
   it('returns a numeric-order norm on both surfaces', async () => {
     const response = await runToolContract(calculateTool, {

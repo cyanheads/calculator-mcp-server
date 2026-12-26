@@ -130,6 +130,54 @@ describe('invalid combinatorics arguments fail as in number mode', () => {
   });
 });
 
+describe('plain-number roots under Fraction', () => {
+  it.each([
+    ['sqrt(number(9007199136250225))', '94906265'],
+    ['sqrt(number(2^54))', '134217728'],
+    ['sqrt(number(-4))', '2i'],
+    ['floor(sqrt(number(2)))', '1'],
+    ['cbrt(number(-8))', '-2'],
+    ['nthRoot(number(1/4),number(-2))', '2'],
+    ['nthRoot(number(1/9),number(-2))', '3'],
+    ['hypot(number(3),number(4))', '5'],
+    ['hypot(number([0.6,0.8]))', '1'],
+    ['hypot(number([3,4;0,0]))', '5'],
+    ['hypot([3,4])', '5/1'],
+    ['hypot([])', '0'],
+    ['floor(hypot(number(1),number(1)))', '1'],
+    // The scaled inner root rounds to 1, but the final hypotenuse is nonintegral.
+    ['floor(hypot(number(0.5),number(2^-27)))', '0'],
+    ['round(qr(number([1,2;3,4])).R)', '[[3, 4], [0, 1]]'],
+  ])('preserves %s on both surfaces', async (expression, result) => {
+    const response = await runToolContract(calculateTool, { expression, numericType: 'Fraction' });
+    expect(response.structuredContent).toMatchObject({ result });
+    expect(textOf(response)).toContain(`Result: ${result}`);
+  });
+
+  it.each([
+    'sqrt(number(9007199136250226))',
+    'sqrt(number(-9007199136250226))',
+    'sqrt(number(9007199136250224))',
+    'ceil(sqrt(number(1)+number(2^-52)))',
+    'cbrt(number(1)+number(2^-52))',
+    'nthRoot(number(9007199136250226))',
+    'nthRoot(number([4,9;16,9007199136250226]),number(2))',
+    'nthRoot(number(2),number(10^30))',
+    'hypot(number(94906265),number(1))',
+    'hypot(number(1),number(94906265),number(0))',
+    'hypot(number([94906265,1]))',
+    'hypot(number([94906265;1]))',
+    'hypot(sparse(number([94906265;1])))',
+    'ceil(hypot(number(1),number(2^-54)))',
+  ])('checks the original inputs to %s', async (expression) => {
+    const response = await runToolContract(calculateTool, { expression, numericType: 'Fraction' });
+    expect(response.structuredContent).toMatchObject({
+      error: { data: { reason: 'fraction_unsupported', recovery: { hint: expect.any(String) } } },
+    });
+    expect(textOf(response)).toContain('reason fraction_unsupported');
+  });
+});
+
 describe('rational roots under Fraction', () => {
   it.each([
     ['sqrt(4)', '2/1'],

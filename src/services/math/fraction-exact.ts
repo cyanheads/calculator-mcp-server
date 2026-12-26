@@ -22,8 +22,10 @@
 
 import {
   all,
+  type Complex,
   type FactoryFunctionMap,
   type Fraction,
+  isComplex,
   isFraction,
   isMatrix,
   type MathArray,
@@ -31,7 +33,10 @@ import {
   type Matrix,
 } from 'mathjs';
 import { installExactComplex } from './complex-exact.js';
+import { binaryScale, scaled } from './complex-rational.js';
 import { bitLength, exactIntegerRoot, log2, productRange } from './exact-integers.js';
+import { lcm } from './exact-matrix.js';
+import { exactScalars } from './exact-scalar.js';
 import { FractionResultError } from './fraction-failure.js';
 import {
   COLLECTION_PARAM,
@@ -41,7 +46,12 @@ import {
   type Typed,
   type TypedFunction,
 } from './mathjs-internals.js';
-import { assertDigits, guardBroadcasting, MAX_STRING_LENGTH } from './size-guard.js';
+import {
+  assertDigits,
+  guardBroadcasting,
+  MAX_STRING_LENGTH,
+  matrixDispatch,
+} from './size-guard.js';
 
 // --- Digit estimates ---
 
@@ -130,6 +140,46 @@ function binomialBig(fn: string, n: bigint, k: bigint): bigint {
 }
 
 // --- Installation ---
+
+/**
+ * math.js scales by the largest argument before taking the square root, so even
+ * an exact inner root cannot certify the result. Sum the original squares over
+ * one denominator, using the same simple fractions as norm when all entries qualify.
+ */
+function checkedHypot(math: MathJsInstance): Record<string, Impl> {
+  const { ofReal } = exactScalars(math);
+  const { signatures } = (math as unknown as Record<string, TypedFunction>).hypot as TypedFunction;
+  const checked: Record<string, Impl> = {};
+  for (const [signature, original] of Object.entries(signatures)) {
+    const compute = original as (input: MathArray | Matrix) => unknown;
+    checked[signature] = (input: MathArray | Matrix) => {
+      const result = compute(input);
+      if (typeof result !== 'number' || !Number.isSafeInteger(result)) return result;
+      const values = flatValues(input);
+      const parts = values.map(ofReal);
+      const binary = parts.includes(undefined);
+      let sum = 0n;
+      let scale = 1n;
+      for (const [index, value] of values.entries()) {
+        let ratio = parts[index];
+        if (binary && typeof value === 'number') {
+          const d = binaryScale(value);
+          ratio = [scaled(value, d), d];
+        }
+        if (!ratio) throw new FractionResultError('fraction_unsupported', 'Cannot verify hypot.');
+        const [n, d] = ratio;
+        const common = d === scale ? d : lcm(scale, d);
+        sum = sum * (common / scale) ** 2n + (n * (common / d)) ** 2n;
+        scale = common;
+      }
+      if (sum !== (BigInt(result) * scale) ** 2n) {
+        throw new FractionResultError('fraction_unsupported', 'hypot rounded to an integer.');
+      }
+      return result;
+    };
+  }
+  return checked;
+}
 
 /**
  * Install the exact Fraction functions on a Fraction instance. Each function
@@ -250,7 +300,7 @@ export function installFractionExact(
 
   const multinomialOriginal = namespace.multinomial as TypedFunction;
   const multinomial = (a: MathArray | Matrix) => {
-    const values = groupSizes(a);
+    const values = flatValues(a);
     // An empty or mixed collection keeps math.js's own result.
     if (values.length === 0 || !values.every(isFraction)) {
       return multinomialOriginal(values);
@@ -346,6 +396,40 @@ export function installFractionExact(
     return power('pow', root, exponent, true);
   };
 
+  const { ofFloat } = exactScalars(math);
+  /** A whole root must raise back to the input. For negative degrees check the reciprocal. */
+  const checkWholeRoot = (input: number, degree: number, result: number) => {
+    if (!Number.isSafeInteger(result) || !Number.isInteger(degree) || !Number.isFinite(input))
+      return;
+    const value = Math.abs(input);
+    const candidate = BigInt(Math.abs(result));
+    if (degree < 0 && value <= 1) {
+      const fraction = ofFloat(value);
+      const d = binaryScale(value);
+      const reciprocal = fraction?.n === 1n ? fraction.d : scaled(value, d) === 1n ? d : undefined;
+      if (reciprocal !== undefined && exactIntegerRoot(reciprocal, BigInt(-degree)) === candidate)
+        return;
+    } else if (degree > 0 && Number.isInteger(value)) {
+      // Raising the candidate directly is cheaper for the fixed, small degrees.
+      const n = BigInt(value);
+      const k = BigInt(degree);
+      if (degree <= 3 ? candidate ** k === n : exactIntegerRoot(n, k) === candidate) return;
+    }
+    throw new FractionResultError('fraction_unsupported', 'A root rounded to an integer.');
+  };
+  const floatSqrt = (namespace.sqrt as TypedFunction).signatures.number as (
+    x: number,
+  ) => number | Complex;
+  const floatCbrt = (namespace.cbrt as TypedFunction).signatures.number as (x: number) => number;
+  const floatNthRoot = (namespace.nthRoot as TypedFunction).signatures['number,number'] as (
+    x: number,
+    degree: number,
+  ) => number;
+  const checkedNthRoot = (x: number, degree = 2) => {
+    const result = floatNthRoot(x, degree);
+    checkWholeRoot(x, degree, result);
+    return result;
+  };
   mathImport(
     {
       factorial: extend('factorial', { Fraction: factorial('factorial') }),
@@ -363,8 +447,17 @@ export function installFractionExact(
         '...number|BigNumber|bigint|Fraction': multinomial,
       }),
       sqrt: extend('sqrt', { Fraction: sqrt }),
-      cbrt: extend('cbrt', { Fraction: cbrt }),
+      cbrt: extend('cbrt', {
+        Fraction: cbrt,
+        number: (x: number) => {
+          const result = floatCbrt(x);
+          checkWholeRoot(x, 3, result);
+          return result;
+        },
+      }),
       nthRoot: rebuiltNthRoot(math, {
+        number: checkedNthRoot,
+        'number,number': checkedNthRoot,
         Fraction: (a: Fraction) => nthRoot(a, new FractionType(2n)),
         // math.js's one-argument collection forms pass the default degree 2 as a number.
         'Fraction,number': nthRootOfNumber,
@@ -376,12 +469,29 @@ export function installFractionExact(
     { override: true },
   );
 
+  /**
+   * Capture hypot after the Fraction sqrt, but before checking plain-number roots.
+   * A scaled inner root can round to 1 even when the final hypotenuse is not whole.
+   */
+  mathImport(
+    {
+      hypot: extend('hypot', checkedHypot(math)),
+      sqrt: extend('sqrt', {
+        number: (x: number) => {
+          const result = floatSqrt(x);
+          checkWholeRoot(x, 2, isComplex(result) ? result.im : result);
+          return result;
+        },
+      }),
+    },
+    { override: true },
+  );
   installExactSqrtm(math, mathImport, extend);
   installExactComplex(math, mathImport, extend);
 }
 
-/** Preserve multidimensional group lists from math.js 15.2. Sparse zero groups contribute no factors. */
-function groupSizes(a: MathArray | Matrix): unknown[] {
+/** Sparse zeros contribute neither a square to hypot nor a factor to multinomial. */
+function flatValues(a: MathArray | Matrix): unknown[] {
   if (!isMatrix(a)) return (a as unknown[]).flat(Infinity);
   const values: unknown[] = [];
   a.forEach((value) => {
@@ -396,7 +506,7 @@ export function installMatrixMultinomial(
   mathImport: MathJsInstance['import'],
 ): void {
   const original = (math as unknown as Record<string, TypedFunction>).multinomial as TypedFunction;
-  const fromGroups = (a: MathArray | Matrix) => original(groupSizes(a));
+  const fromGroups = (a: MathArray | Matrix) => original(flatValues(a));
   mathImport(
     {
       multinomial: (math.typed as unknown as Typed)('multinomial', {
@@ -423,9 +533,10 @@ export function installMatrixMultinomial(
 function rebuiltNthRoot(math: MathJsInstance, scalars: Record<string, Impl>): unknown {
   const namespace = math as unknown as Record<string, unknown>;
   const createNthRoot = (all as FactoryFunctionMap).createNthRoot as unknown as MathFactory;
-  const original = createNthRoot(
-    Object.fromEntries(createNthRoot.dependencies.map((name) => [name, namespace[name]])),
+  const deps = Object.fromEntries(
+    createNthRoot.dependencies.map((name) => [name, namespace[name]]),
   );
+  const original = createNthRoot(matrixDispatch(deps));
   const signatures: Record<string, Impl> = { ...original.signatures, ...scalars };
   for (const [signature, impl] of Object.entries(original.signatures)) {
     const params = signature.split(',');

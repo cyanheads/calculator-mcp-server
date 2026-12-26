@@ -394,10 +394,45 @@ function correctDispatch(
 }
 
 /**
+ * Dense matrices retain the requested datatype without converting their entries.
+ * Promotion can also invalidate a sparse tag. Keep the fast number kernel for
+ * actual number pairs, dispatch other entries by value, and don't choose a
+ * column's signature from its implicit zero. The unequal callback is untyped
+ * and already delegates to equalScalar.
+ */
+export function matrixDispatch(deps: Dependencies): Dependencies {
+  const typed = deps.typed as Impl & {
+    convert(value: unknown, type: string): unknown;
+    find(callback: Impl, types: string[]): Impl;
+    isTypedFunction(fn: unknown): boolean;
+  };
+  const dispatch = Object.assign((...args: unknown[]) => typed(...args), typed, {
+    find: (callback: Impl, types: string[]) => {
+      if (types[0] !== 'number' || types[1] !== 'number' || !typed.isTypedFunction(callback)) {
+        return callback;
+      }
+      const numbers = typed.find(callback, types);
+      return (x: unknown, y: unknown) =>
+        typeof x === 'number' && typeof y === 'number' ? numbers(x, y) : callback(x, y);
+    },
+    resolve: (callback: Impl) => ({ implementation: callback }),
+    convert: (value: unknown, type: string) =>
+      type === 'number' && (isFraction(value) || isBigNumber(value) || isComplex(value))
+        ? value
+        : typed.convert(value, type),
+  });
+  return { ...deps, typed: dispatch };
+}
+
+/**
  * Factory dependencies replaced for a guarded function's own math.js factory and
  * its transform's: range steps with a counting `add`.
  */
 const GUARDED_DEPENDENCIES: Record<string, Adjustment> = {
+  multiply: matrixDispatch,
+  dot: matrixDispatch,
+  bitAnd: matrixDispatch,
+  bitOr: matrixDispatch,
   mod: correctDispatch('mod', exactModSignatures),
   // math.js registers erf as typed('name', …), so even errors inside arrays lose its name.
   erf: correctDispatch('name', (signatures) => signatures, 'erf'),
@@ -571,7 +606,7 @@ const SIZE_GUARDS: Record<string, Guard> = {
  * Elementwise functions that broadcast their operands (`[1;2;3] + [1,2,3]` is
  * 3×3), so two vectors of n elements produce n² — guarded on the broadcast shape.
  */
-const BROADCASTING_FUNCTIONS = [
+const NUMERIC_BROADCASTS = [
   'add',
   'subtract',
   'dotMultiply',
@@ -585,15 +620,19 @@ const BROADCASTING_FUNCTIONS = [
   'smaller',
   'smallerEq',
   'compare',
-  'compareText',
   'atan2',
   'gcd',
   'lcm',
   'nthRoot',
   'bitXor',
-  'xor',
   'leftShift',
   'rightArithShift',
+] as const;
+
+const BROADCASTING_FUNCTIONS = [
+  ...NUMERIC_BROADCASTS,
+  'compareText',
+  'xor',
   'rightLogShift',
   'to',
 ] as const;
@@ -1045,16 +1084,25 @@ export function installSizeGuards(
       const numbers = signatures['number, number'] as Comparison | undefined;
       return numbers ? exactOrderingSignatures(math, name, numbers) : signatures;
     });
-  const orderings = new Map<string, Adjustment>(
-    isFractionInstance ? ORDERINGS.map((name) => [name, exactOrdering(name)]) : [],
-  );
+  const numeric = new Map<string, Adjustment>();
+  for (const name of NUMERIC_BROADCASTS) {
+    const adjust = GUARDED_DEPENDENCIES[name];
+    numeric.set(name, adjust ? (deps) => matrixDispatch(adjust(deps)) : matrixDispatch);
+  }
+  if (isFractionInstance) {
+    for (const name of ORDERINGS) {
+      const adjust = exactOrdering(name);
+      numeric.set(name, (deps) => matrixDispatch(adjust(deps)));
+    }
+  }
+  functionFactories.push(wrappedFactory(factoryFor('dot'), (fn) => fn));
   // Rebuilt for its name alone (see GUARDED_DEPENDENCIES).
   functionFactories.push(wrappedFactory(factoryFor('erf'), (fn) => fn));
   for (const [name, guard] of Object.entries(SIZE_GUARDS)) {
     addGuard(name, guard, name === 'multiply' ? selectCollections : selectAll);
   }
   for (const name of BROADCASTING_FUNCTIONS) {
-    addGuard(name, broadcastGuard(name), selectCollections, orderings.get(name));
+    addGuard(name, broadcastGuard(name), selectCollections, numeric.get(name));
   }
   if (isFractionInstance) {
     /**

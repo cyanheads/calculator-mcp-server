@@ -2,12 +2,15 @@
  * @fileoverview Exact `norm` under numericType "Fraction". Every order is computed from
  * the entries' exact values, over integers scaled to one common denominator, and is
  * either rational or refused. math.js's own `norm` keeps the collections that have no
- * exact value here: units, BigNumbers, and floats with no equal Fraction.
+ * exact value here: units, BigNumbers, and floats with no equal Fraction. An integer
+ * float result is checked against the original binary values before it escapes.
  * @module services/math/exact-norm
  */
 
 import {
+  all,
   type BigNumber,
+  type FactoryFunctionMap,
   type Fraction,
   isBigNumber,
   isComplex,
@@ -32,10 +35,12 @@ import { gcd, lcm } from './exact-matrix.js';
 import { exactScalars, isSimple, type SignedRatio } from './exact-scalar.js';
 import { type IntegerEntry, integerSpectralNorm } from './exact-singular-value.js';
 import { FractionResultError } from './fraction-failure.js';
+import { lazyFactory } from './lazy-factory.js';
 import {
   COLLECTION_PARAM,
   type FractionClass,
   type Impl,
+  type NamedFactory,
   type TypedFunction,
 } from './mathjs-internals.js';
 import { assertDigits, MAX_STRING_LENGTH } from './size-guard.js';
@@ -89,10 +94,7 @@ function irrationalNorm(): never {
  * Call it before the checked complex arithmetic is imported, so math.js's own `norm`
  * keeps its float scalars.
  */
-export function exactNormSignatures(
-  math: MathJsInstance,
-  exact: ComplexRationals,
-): Record<string, Impl> {
+export function exactNormSignatures(math: MathJsInstance, exact: ComplexRationals) {
   const floatNorm = (math as unknown as Record<string, TypedFunction>).norm as TypedFunction;
   const FractionType = (math as unknown as { Fraction: FractionClass }).Fraction;
   const { ofFloat, ofReal } = exactScalars(math);
@@ -101,13 +103,22 @@ export function exactNormSignatures(
    * one only beside a Complex, in a sum of squares: `readsBigNumbers` says the order
    * takes one.
    */
-  const exactEntries = (matrix: Matrix, readsBigNumbers: boolean): ExactEntry[] | undefined => {
+  const exactEntries = (
+    matrix: Matrix,
+    readsBigNumbers: boolean,
+    binary = false,
+  ): ExactEntry[] | undefined => {
     const entries: ExactEntry[] = [];
     const bigNumbers: { column: number; entry: BigNumber; row: number }[] = [];
     let complex = false;
     let readable = true;
-    const addReal = (row: number, column: number, [re, d]: SignedRatio, fraction: boolean) =>
-      entries.push({ row, column, re, im: 0n, d, fraction, complex: false, rounded: false });
+    const addReal = (
+      row: number,
+      column: number,
+      [re, d]: SignedRatio,
+      fraction: boolean,
+      rounded = false,
+    ) => entries.push({ row, column, re, im: 0n, d, fraction, complex: false, rounded });
     matrix.forEach((entry: unknown, index: unknown) => {
       const [row = 0, column = 0] = index as number[];
       if (isComplex(entry)) {
@@ -116,6 +127,9 @@ export function exactNormSignatures(
         const [re, im] = [scaled(entry.re, d), scaled(entry.im, d)];
         const rounded = !isExactComplex(entry);
         entries.push({ row, column, re, im, d, fraction: false, complex: true, rounded });
+      } else if (binary && typeof entry === 'number' && Number.isFinite(entry)) {
+        const d = Number.isInteger(entry) ? 1n : binaryScale(entry);
+        addReal(row, column, [scaled(entry, d), d], false, true);
       } else if (isBigNumber(entry)) {
         bigNumbers.push({ row, column, entry });
       } else {
@@ -161,7 +175,7 @@ export function exactNormSignatures(
    * Fraction. One that a rounded float went into is a number, except a simple fraction
    * beside a Fraction entry: nothing rounded in the 7/2 of `[number(3.5)*i, 0]`.
    */
-  const settle = ({ n, d, fraction, rounded }: NormValue): number | Fraction => {
+  const asScalar = ({ n, d, fraction, rounded }: NormValue): number | Fraction => {
     if (fraction) {
       const value = new FractionType(n, d);
       if (!rounded || isSimple(value)) return value;
@@ -169,7 +183,7 @@ export function exactNormSignatures(
     return rounded ? exact.roundedValue(n, d) : exact.realValue(n, d);
   };
 
-  const collectionNorm = (input: MathArray | Matrix, order?: unknown) => {
+  const collectionNorm = (input: MathArray | Matrix, order?: unknown, convergence = false) => {
     const matrix = isMatrix(input) ? input : math.matrix(input);
     const [rows, columns, ...further] = matrix.size() as [number, number?, ...number[]];
     // math.js has no norm for more than two dimensions, and returns undefined.
@@ -186,11 +200,41 @@ export function exactNormSignatures(
         throw new RangeError('Invalid matrix dimensions');
       }
     }
-    if (p === undefined || (!isVector && p === '-inf')) {
-      return inFloats(input, matrix, order, squares);
+    if (!isVector && p === '-inf') return inFloats(input, matrix, order, squares);
+    let entries = p === undefined ? undefined : exactEntries(matrix, squares);
+    let candidate: number | undefined;
+    if (!entries) {
+      /**
+       * A vector extremum selects an entry. Compare the binary values directly, since
+       * math.js tolerates near-ties and can overwrite a leading zero. For sums and
+       * roots, keep nonintegral floats on the fast path used by Schur iteration.
+       */
+      if (isVector && (p === 'inf' || p === '-inf')) {
+        entries = exactEntries(matrix, false, true);
+        if (!entries) return inFloats(input, matrix, order, squares);
+      } else {
+        const result = inFloats(input, matrix, order, squares);
+        if (convergence || typeof result !== 'number' || !Number.isSafeInteger(result))
+          return result;
+        candidate = result;
+        entries = exactEntries(matrix, squares, true);
+        if (!entries) throw new FractionResultError('fraction_unsupported', 'Cannot verify norm.');
+      }
     }
-    const entries = exactEntries(matrix, squares);
-    if (!entries) return inFloats(input, matrix, order, squares);
+    const settle = (value: NormValue) => {
+      if (candidate === undefined) return asScalar(value);
+      if (value.n === BigInt(candidate) * value.d) return candidate;
+      throw new FractionResultError('fraction_unsupported', 'The norm rounded to an integer.');
+    };
+    if (p === undefined) {
+      // With an inexact exponent only a single nonzero magnitude is independent of p.
+      const nonzero = entries.filter(({ re, im }) => re !== 0n || im !== 0n);
+      if (typeof order === 'number' && order < 0 && nonzero.length < entries.length)
+        return settle(ZERO);
+      if (nonzero.length > 1)
+        throw new FractionResultError('fraction_unsupported', 'Cannot verify the norm order.');
+      return settle(extremeMagnitude(nonzero.map(magnitudeOf), 'inf'));
+    }
 
     if (!isVector) {
       if (p === 'fro') {
@@ -220,7 +264,19 @@ export function exactNormSignatures(
     signatures[signature] = collectionNorm;
     if (!signature.includes(',')) signatures[`${signature},Fraction`] = collectionNorm;
   }
-  return signatures;
+  /**
+   * Schur only compares its internal norm with 1e-4. An iterate can round to a
+   * whole number without changing that decision. Keep this private convergence
+   * test in floats while resolving the other dependencies against the guards.
+   */
+  const original = (all as FactoryFunctionMap).createSchur as unknown as NamedFactory;
+  const schur = lazyFactory(original.fn, original.dependencies, (deps) =>
+    original({
+      ...deps,
+      norm: (input: MathArray | Matrix) => collectionNorm(input, undefined, true),
+    }),
+  );
+  return { normSignatures: signatures, schur };
 }
 
 function magnitudeOf({ re, im, d, fraction, rounded }: ExactEntry): Magnitude {

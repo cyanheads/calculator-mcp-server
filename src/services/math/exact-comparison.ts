@@ -7,7 +7,7 @@
  */
 
 import type { Fraction, MathJsInstance } from 'mathjs';
-import type { FractionClass, Impl } from './mathjs-internals.js';
+import type { FractionClass, Impl, TypedFunction } from './mathjs-internals.js';
 
 export type Comparison = (x: number, y: number) => unknown;
 
@@ -30,12 +30,17 @@ export const ORDERINGS = ['compare', 'larger', 'largerEq', 'smaller', 'smallerEq
  * a number that is not whole does everywhere.
  */
 export function exactOnWholeNumbers(
+  math: MathJsInstance,
   name: keyof typeof COMPARISONS,
   tolerant: Comparison,
 ): Comparison {
   const exact = COMPARISONS[name];
-  return (x, y) =>
-    Number.isSafeInteger(x) && Number.isSafeInteger(y) ? exact(x, y) : tolerant(x, y);
+  const namespace = math as unknown as Record<typeof name, TypedFunction>;
+  return (x: unknown, y: unknown) => {
+    // typed.find specializes on matrix tags, which survive promotion of entries to Fraction.
+    if (typeof x !== 'number' || typeof y !== 'number') return namespace[name](x, y);
+    return Number.isSafeInteger(x) && Number.isSafeInteger(y) ? exact(x, y) : tolerant(x, y);
+  };
 }
 
 /**
@@ -47,7 +52,7 @@ export function exactOrderingSignatures(
   name: (typeof ORDERINGS)[number],
   tolerant: Comparison,
 ): Record<string, Impl> {
-  const numbers = { 'number,number': exactOnWholeNumbers(name, tolerant) };
+  const numbers = { 'number,number': exactOnWholeNumbers(math, name, tolerant) };
   // `compare` already takes the number for a Fraction, and returns one.
   if (name === 'compare') return numbers;
   const FractionType = (math as unknown as { Fraction: FractionClass }).Fraction;
