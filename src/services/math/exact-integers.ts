@@ -5,6 +5,8 @@
  * @module services/math/exact-integers
  */
 
+import { checkEvaluationDeadline } from './evaluation-deadline.js';
+
 export const absolute = (x: bigint): bigint => (x < 0n ? -x : x);
 
 /** `Σ x[i] · y[i]` over the length of `x`; a zero in `x` multiplies nothing. */
@@ -21,6 +23,7 @@ export function productRange(lo: bigint, hi: bigint): bigint {
     for (let i = lo; i <= hi; i++) product *= i;
     return product;
   }
+  if (hi - lo >= 1024n) checkEvaluationDeadline();
   const mid = (lo + hi) >> 1n;
   return productRange(lo, mid) * productRange(mid + 1n, hi);
 }
@@ -63,6 +66,7 @@ export function integerRootFloor(n: bigint, degree: bigint, bits: number): bigin
   const lower = degree - 1n;
   let x = rootUpperBound(n, k, bits);
   for (;;) {
+    checkEvaluationDeadline();
     const next = (lower * x + n / x ** lower) / degree;
     if (next >= x) break;
     x = next;

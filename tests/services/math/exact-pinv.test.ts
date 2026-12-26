@@ -116,13 +116,37 @@ describe('pinv under Fraction', () => {
     expect(failure(expression).reason).toBe('fraction_unsupported');
   });
 
-  it("keeps math.js's own arithmetic for a rounded or BigNumber entry", () => {
+  it('uses numeric pinv for rounded-float and BigNumber fallbacks', () => {
     expect(evaluate('round(pinv(number([pi, 1; 3, 7; 1, 1])) * number(100))').result).toBe(
       '[[35, -6, 7], [-16, 17, -1]]',
+    );
+    expect(evaluate('round(pinv(number([0, pi; 0, number(2)*pi])) * number(100))').result).toBe(
+      '[[0, 0], [6, 13]]',
     );
     expect(evaluate('pinv(bignumber([1, 0; 0, 1; 0, 1]))').result).toBe(
       '[[1, 0, 0], [0, 0.5, 0.5]]',
     );
+    expect(
+      Number(
+        evaluate('max(abs(pinv(bignumber([1, 2; 2, 4])) - bignumber([0.04, 0.08; 0.08, 0.16])))')
+          .result,
+      ),
+    ).toBeLessThan(1e-60);
+    expect(evaluate('pinv(bignumber([0, 1, 0; 0, 0, 1]))').result).toBe('[[0, 0], [1, 0], [0, 1]]');
+    expect(
+      Number(
+        evaluate('max(abs(pinv(bignumber([0, 2; 0, 3])) - bignumber([0, 0; 2/13, 3/13])))').result,
+      ),
+    ).toBeLessThan(1e-60);
+    expect(
+      Number(
+        evaluate(
+          'max(abs(pinv(bignumber([1/3, 2/3; 2/3, 4/3])) - bignumber([0.12, 0.24; 0.24, 0.48])))',
+        ).result,
+      ),
+    ).toBeLessThan(1e-60);
+    expect(evaluate('pinv(bignumber(1e-50))').result).toBe('1e+50');
+    expect(evaluate('round(pinv(number(1e-50)) / number(1e50))').result).toBe('1');
   });
 
   it('returns the exact pseudoinverse of a singular matrix on both surfaces', async () => {

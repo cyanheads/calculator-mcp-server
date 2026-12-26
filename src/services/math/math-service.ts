@@ -25,6 +25,11 @@ import {
 } from 'mathjs';
 import type { ServerConfig } from '@/config/server-config.js';
 import { checkedPart, complexMagnitude, isVerifiedComplex } from './complex-rational.js';
+import {
+  beginEvaluationDeadline,
+  clearEvaluationDeadline,
+  isEvaluationTimeoutError,
+} from './evaluation-deadline.js';
 import { FractionResultError, fractionFailureIn } from './fraction-failure.js';
 import {
   callsRoutedFunction,
@@ -187,9 +192,6 @@ type FailureStage =
  * minimum function — paired with a unit name to write instead.
  */
 const FUNCTION_SHADOWED_UNITS: Record<string, string> = { min: 'minute', sec: 's' };
-
-/** Message of the vm timeout error (`ERR_SCRIPT_EXECUTION_TIMEOUT`), also when re-wrapped. */
-const VM_TIMEOUT_ERROR = /Script execution timed out after/;
 
 /**
  * fraction.js throws this for any Fraction division by zero — reachable in every
@@ -890,12 +892,14 @@ export class MathService {
     const { sandbox } = this;
     sandbox.fn = fn;
     beginEvaluation();
+    beginEvaluationDeadline(this.config.evaluationTimeoutMs);
     try {
       TIMED_CALL.runInContext(sandbox, { timeout: this.config.evaluationTimeoutMs });
       return sandbox.result as T;
     } catch (err) {
       throw this.classifyFailure(err, stage);
     } finally {
+      clearEvaluationDeadline();
       sandbox.fn = undefined;
       sandbox.result = undefined;
     }
@@ -938,12 +942,8 @@ export class MathService {
     const { numericType } = stage;
     if (err instanceof McpError) return err;
     const message = errorMessage(err);
-    // math.js's map/forEach/filter re-wrap a callback's error in a new one that
-    // embeds its message, so a timeout inside a callback loses the error code.
-    const timedOut =
-      (err instanceof Error && 'code' in err && err.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT') ||
-      VM_TIMEOUT_ERROR.test(message);
-    if (timedOut) {
+    // Covers vm timeouts, cooperative deadline throws, and callback-rewrapped variants.
+    if (isEvaluationTimeoutError(err)) {
       return timeout(
         `Expression evaluation timed out after ${this.config.evaluationTimeoutMs / 1000} seconds. Simplify the expression or reduce matrix dimensions.`,
         { reason: 'evaluation_timeout' },

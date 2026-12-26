@@ -14,6 +14,7 @@ import {
   type MathJsInstance,
   type Matrix,
 } from 'mathjs';
+import { isEvaluationTimeoutError } from './evaluation-deadline.js';
 import { bitLength } from './exact-integers.js';
 import { FractionResultError } from './fraction-failure.js';
 import type { Impl, Typed, TypedFunction } from './mathjs-internals.js';
@@ -71,8 +72,8 @@ function assertProductDigits(x: Rows, y: Rows): void {
  * held as a number, a BigNumber, or the Fraction every literal is read as under
  * numericType "Fraction". Each product goes through the instance's own `multiply`, so
  * `A^2` is what `A * A` returns, except on a Fraction instance (`exactLiterals`): there a
- * literal exponent keeps the plain numbers of `ones` or `identity` exact, which
- * `multiply` rounds past 2^53.
+ * Fraction or number exponent keeps the plain numbers of `ones`, `identity`, or `number()`
+ * exact while converting whole safe-integer results back to plain numbers.
  */
 export function matrixPowerSignatures(
   math: MathJsInstance,
@@ -90,8 +91,9 @@ export function matrixPowerSignatures(
     try {
       return (namespace.inv as TypedFunction)(x) as Rows;
     } catch (cause) {
-      // A complex inverse already says whether it is undefined or has no exact value.
-      if (cause instanceof FractionResultError) throw cause;
+      // A complex inverse already says whether it is undefined or has no exact value,
+      // and a timeout must propagate without falling through to det().
+      if (cause instanceof FractionResultError || isEvaluationTimeoutError(cause)) throw cause;
       const determinant = (namespace.det as TypedFunction)(x);
       if (!(namespace.isZero as TypedFunction)(determinant)) throw cause;
       throw new TypeError(
@@ -125,7 +127,7 @@ export function matrixPowerSignatures(
 
   const powers: Record<string, Impl> = {};
   for (const type of ['number', 'BigNumber', 'Fraction']) {
-    const raise = exactLiterals && type === 'Fraction' ? exactPower : power;
+    const raise = exactLiterals && (type === 'Fraction' || type === 'number') ? exactPower : power;
     powers[`Array,${type}`] = (x: Rows, y: Exponent) => raise(x, wholeExponent(y));
     powers[`Matrix,${type}`] = (x: Matrix, y: Exponent) =>
       math.matrix(raise(x.valueOf() as Rows, wholeExponent(y)) as never);

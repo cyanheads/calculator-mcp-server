@@ -5,6 +5,7 @@
  */
 
 import type { Gaussian } from './complex-rational.js';
+import { checkEvaluationDeadline } from './evaluation-deadline.js';
 import { absolute, bitLength, log2 } from './exact-integers.js';
 import {
   diagonalBlocks,
@@ -50,6 +51,7 @@ function irrationalEigenvalue(): FractionResultError {
  */
 export function exactEigenvalues(rows: readonly ExactRow[]): GaussianRational[] {
   return diagonalBlocks(rows).flatMap((block) => {
+    checkEvaluationDeadline();
     const inside = submatrix(rows, block);
     return inside.length === 1 ? [diagonalEntry(inside[0] as ExactRow)] : blockEigenvalues(inside);
   });
@@ -73,6 +75,7 @@ function blockEigenvalues(rows: readonly ExactRow[]): GaussianRational[] {
   let checks = 0;
   // Past 4n², two of n roots rarely meet modulo p; a prime where they do is skipped.
   for (const p of primesFrom(4 * rows.length ** 2)) {
+    checkEvaluationDeadline();
     const field = primeField(p);
     const matrix = residues(rows, field);
     if (!matrix) continue;
@@ -143,6 +146,7 @@ function integerCharacteristicPolynomial(
   };
   let covered = 0;
   for (const p of largePrimes()) {
+    checkEvaluationDeadline();
     const field = primeField(p);
     const { reduce } = field;
     const matrix =
@@ -239,6 +243,7 @@ function liftRoots(
   let norm = BigInt(p);
   let doublings = 0;
   while (norm <= 4n * bound * bound) {
+    checkEvaluationDeadline();
     [c, d] = [c * c - d * d, 2n * c * d];
     norm *= norm;
     doublings++;
@@ -249,11 +254,13 @@ function liftRoots(
   const roots: Gaussian[] = [];
   let rest = polynomial;
   for (const [factor, multiplicity] of factors) {
+    checkEvaluationDeadline();
     // A root of multiplicity m is a simple root of the (m-1)-th derivative.
     const simple = hasseDerivative(images, multiplicity - 1);
     const slope = hasseDerivative(simple, 1);
     let x = mod(BigInt(factor) * denominator, norm);
     for (let step = 0; step < doublings; step++) {
+      checkEvaluationDeadline();
       const correction = valueAt(simple, x, norm) * modularInverse(valueAt(slope, x, norm), norm);
       x = mod(x - correction, norm);
     }

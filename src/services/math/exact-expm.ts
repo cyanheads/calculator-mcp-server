@@ -6,6 +6,7 @@
 
 import { all, isSparseMatrix, type MathJsInstance, type Matrix } from 'mathjs';
 import type { ComplexRationals } from './complex-rational.js';
+import { checkEvaluationDeadline } from './evaluation-deadline.js';
 import {
   diagonalBlocks,
   type ExactRow,
@@ -129,6 +130,7 @@ function exponentialSum(rows: readonly ExactRow[]): {
   let sum = power;
   let denominator = 1n;
   for (let k = 1; ; k++) {
+    checkEvaluationDeadline();
     const [x, y] = power as [bigint[][], bigint[][] | undefined];
     const step = [zero()];
     addProduct(step[0] as bigint[][], x, re, 1n);
@@ -148,6 +150,7 @@ function exponentialSum(rows: readonly ExactRow[]): {
     denominator *= scale;
     sum = sum.map((m, which) =>
       m.map((row, i) => {
+        checkEvaluationDeadline();
         const term = power[which]?.[i] as bigint[];
         return row.map((value, j) => (value === 0n ? 0n : value * scale) + (term[j] as bigint));
       }),
@@ -161,6 +164,7 @@ type IntegerRows = readonly (readonly (readonly [column: number, value: bigint])
 /** Add `sign`·x·m to `target`, skipping zeros. */
 function addProduct(target: bigint[][], x: bigint[][], m: IntegerRows, sign: bigint): void {
   for (const [i, row] of x.entries()) {
+    checkEvaluationDeadline();
     const into = target[i] as bigint[];
     for (let j = 0; j < row.length; j++) {
       if (row[j] === 0n) continue;

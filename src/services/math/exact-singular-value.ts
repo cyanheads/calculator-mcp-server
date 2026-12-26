@@ -8,6 +8,7 @@
  * @module services/math/exact-singular-value
  */
 
+import { checkEvaluationDeadline } from './evaluation-deadline.js';
 import { absolute, bitLength, dot, integerRootFloor } from './exact-integers.js';
 
 /** A nonzero entry of an integer matrix. */
@@ -92,6 +93,7 @@ function gramMatrix(size: number, entries: readonly IntegerEntry[]): bigint[][] 
   }
   const gram = Array.from({ length: size }, () => new Array<bigint>(size).fill(0n));
   for (const row of rows.values()) {
+    checkEvaluationDeadline();
     for (const [, i, x] of row) {
       const sums = gram[i] as bigint[];
       for (const [, j, y] of row) if (j >= i) sums[j] = (sums[j] as bigint) + x * y;
@@ -148,6 +150,7 @@ function rootOfLargestEigenvalue(block: Block): bigint {
   let vector = floatEigenvector(block);
   let previous = -1n;
   for (let round = 0; ; round++) {
+    checkEvaluationDeadline();
     const image = block.map((row) => dot(row, vector));
     const root = rootCeiling(dot(vector, image), dot(vector, vector));
     if (Number.isSafeInteger(Number(root)) || root === previous || round === MAX_SHARPENING_ROUNDS)
@@ -179,6 +182,7 @@ function floatEigenvector(block: Block): bigint[] {
   let power = shifted.map((row) => Float64Array.from(row, (x) => Number(x >> excess) / scale));
   // Each squaring doubles the exponent: 64 separate any two values a float tells apart.
   for (let round = 0, change = 1; round < 64 && change > 1e-15; round++) {
+    checkEvaluationDeadline();
     const square = power.map(() => new Float64Array(n));
     let trace = 0;
     for (let i = 0; i < n; i++) {
@@ -222,6 +226,7 @@ function semidefiniteRank(block: Block, lambda: bigint): number | undefined {
   let rank = 0;
   let previous = 1n;
   for (const [k, source] of rows.entries()) {
+    checkEvaluationDeadline();
     const pivot = source[k] as bigint;
     if (pivot < 0n) return undefined;
     if (pivot === 0n) {
@@ -230,6 +235,7 @@ function semidefiniteRank(block: Block, lambda: bigint): number | undefined {
     }
     rank++;
     for (let i = k + 1; i < rows.length; i++) {
+      checkEvaluationDeadline();
       const target = rows[i] as bigint[];
       const factor = source[i] as bigint;
       // Only the upper triangle is kept up.

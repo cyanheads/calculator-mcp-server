@@ -4,8 +4,9 @@
  * @module services/math/exact-pinv
  */
 
-import { all, isComplex, isMatrix, type MathJsInstance } from 'mathjs';
+import { isMatrix, type MathJsInstance } from 'mathjs';
 import type { ComplexRationals } from './complex-rational.js';
+import { checkEvaluationDeadline } from './evaluation-deadline.js';
 import { dot } from './exact-integers.js';
 import {
   complexWriter,
@@ -17,28 +18,26 @@ import {
   rowsDenominator,
 } from './exact-matrix.js';
 import { lazyFactory } from './lazy-factory.js';
-import type { NamedFactory, Typed, TypedFunction } from './mathjs-internals.js';
+import type { Typed, TypedFunction } from './mathjs-internals.js';
+import { buildNumericPinv, NUMERIC_PINV_DEPENDENCIES } from './numeric-pinv.js';
 
 /**
  * A factory for a `pinv` that is exact for every matrix and vector of exact entries.
  *
- * math.js's own compares entries with zero in floating point, to a tolerance, and takes
- * the leading columns for the independent ones, so in this mode it returns
- * [1/2^45, 0; 0, 0] as its own pseudoinverse and fails for most singular matrices. It
- * still answers for entries with no exact value here (a BigNumber, a rounded float) and
- * for a complex matrix past {@link EXACT_COMPLEX_MAX_SIZE} on a side. A square matrix of
- * full rank takes the instance's exact `inv`, so both give its inverse the same types.
+ * Numeric fallback (for BigNumber entries, rounded floats, and complex matrices past
+ * {@link EXACT_COMPLEX_MAX_SIZE} on a side) delegates to {@link buildNumericPinv}. A
+ * square matrix of full rank takes the instance's exact `inv`, so both give its inverse
+ * the same types.
  */
 export function exactPinv(math: MathJsInstance, exact: ComplexRationals): unknown {
-  const floatPinv = (all as unknown as Record<string, NamedFactory>).createPinv as NamedFactory;
-  return lazyFactory('pinv', floatPinv.dependencies, (dependencies) => {
-    const { divideScalar, inv, matrix, typed } = dependencies as unknown as {
-      divideScalar: TypedFunction;
+  const deps = [...new Set([...NUMERIC_PINV_DEPENDENCIES, 'inv'])];
+  return lazyFactory('pinv', deps, (dependencies) => {
+    const { inv, matrix, typed } = dependencies as unknown as {
       inv: TypedFunction;
       matrix(items: unknown[], storage: string): unknown;
       typed: Typed;
     };
-    const own = floatPinv(dependencies);
+    const own = buildNumericPinv(dependencies);
     const pinv = (x: unknown): unknown => {
       const items = (isMatrix(x) ? x.toArray() : x) as unknown[];
       const rows = rowsOf(items);
@@ -57,10 +56,7 @@ export function exactPinv(math: MathJsInstance, exact: ComplexRationals): unknow
     };
     return typed('pinv', {
       'Array | Matrix': pinv,
-      // math.js takes a Complex within a float tolerance of zero for zero. A signature for
-      // one would also catch a Fraction, which converts to it.
-      any: (x: unknown) =>
-        isComplex(x) && !(x.re === 0 && x.im === 0) ? divideScalar(1, x) : own(x),
+      any: (x: unknown) => own(x),
     });
   });
 }
@@ -153,6 +149,7 @@ function combination(
 ): bigint[] {
   const sum = new Array<bigint>(width).fill(0n);
   for (const [k, weight] of weights.entries()) {
+    checkEvaluationDeadline();
     if (weight === 0n) continue;
     const row = rows[k] as readonly bigint[];
     for (let j = 0; j < width; j++) {
@@ -179,6 +176,7 @@ function eliminate(
   const columns: number[] = [];
   let previous = 1n;
   for (let column = 0; column < width && columns.length < matrix.length; column++) {
+    checkEvaluationDeadline();
     const r = columns.length;
     const found = matrix.findIndex((row, i) => i >= r && row[column] !== 0n);
     if (found === -1) continue;
@@ -187,6 +185,7 @@ function eliminate(
     const source = matrix[r] as bigint[];
     const pivot = source[column] as bigint;
     for (let i = cleared === 'all' ? 0 : r + 1; i < matrix.length; i++) {
+      checkEvaluationDeadline();
       const target = matrix[i] as bigint[];
       const factor = target[column] as bigint;
       if (i === r || (factor === 0n && pivot === previous)) continue;

@@ -69,8 +69,23 @@ describe('a literal power of a matrix of plain numbers under Fraction', () => {
     ['[number(134217729),0;number(1),1/2]^2', '[[18014398777917441/1, 0/1], [268435459/2, 1/4]]'],
     // Each product a·a and a·(a − 1) is below 2^53 for a = 94906265, and their sum is not.
     ['mod((number([94906265,94906265;94906264,94906264])^2)[1,1], 10)', '5/1'],
+    // Same exactness when the integer exponent is a plain number.
+    ['(ones(3,3)^number(40))[1,1]', '4052555153018976267/1'],
+    ['mod((ones(3,3)^number(40))[1,1], 10)', '7/1'],
+    ['mod((number([134217729,0;0,1])^number(2))[1,1], 10)', '1/1'],
+    [
+      'number([134217729,-134217728;-134217730,134217729])^number(-2)',
+      '[[36028797555834881/1, 36028797287399424/1], [36028797824270340/1, 36028797555834881/1]]',
+    ],
+    ['number([2,0;0,1])^number(-2)', '[[1/4, 0], [0, 1]]'],
   ])('%s → %s without rounding', (expression, expected) => {
     expect(evaluate(expression).result).toBe(expected);
+  });
+
+  it('enforces the digit limit for plain-number matrix exponents', () => {
+    const { reason, message } = failure('number([2,0;0,2])^number(10^9)');
+    expect(reason).toBe('result_too_large');
+    expect(message).toContain('pow()');
   });
 
   it.each([
@@ -80,6 +95,9 @@ describe('a literal power of a matrix of plain numbers under Fraction', () => {
     ['number([2,0;0,1])^(-2)', '[[1/4, 0], [0, 1]]'],
     // Rounded floats keep the float product.
     ['round(number([1.5,0;0,1])^2)', '[[2, 0], [0, 1]]'],
+    ['ones(2,2)^number(3)', '[[4, 4], [4, 4]]'],
+    ['round(number([1.5,0;0,1])^number(2))', '[[2, 0], [0, 1]]'],
+    ['round(number([pi,0;0,1])^number(2))', '[[10, 0], [0, 1]]'],
   ])('%s → %s in plain numbers', (expression, expected) => {
     expect(evaluate(expression).result).toBe(expected);
   });
