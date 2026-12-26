@@ -1,11 +1,9 @@
 /**
  * @fileoverview Numeric Moore–Penrose pseudoinverse (`pinv`) for `number`,
  * `BigNumber`, `Complex`, and explicit `Fraction` inputs, replacing math.js's
- * unpivoted, unscaled implementation. Uses power-of-2 / power-of-10 scaling
- * (zero rounding error) and Complete Orthogonal Decomposition (column-pivoted
- * Householder QR, plus an unpivoted second QR when rank-deficient, and
- * partial-pivoting Gauss-Jordan when square and full-rank), with exact-zero
- * checks on scalars and matrices.
+ * unpivoted, unscaled implementation. Complete pivoting isolates the scales
+ * in a diagonal factor. Thin Householder QR solves the remaining full-rank
+ * factors in the original Euclidean metric.
  * @module services/math/numeric-pinv
  */
 
@@ -17,9 +15,17 @@ import {
   isComplex,
   isFraction,
   isMatrix,
+  isSparseMatrix,
 } from 'mathjs';
+import { checkEvaluationDeadline } from './evaluation-deadline.js';
 import { lazyFactory } from './lazy-factory.js';
-import type { DecimalClass, FractionClass, Typed, TypedFunction } from './mathjs-internals.js';
+import type {
+  ComplexClass,
+  DecimalClass,
+  FractionClass,
+  Typed,
+  TypedFunction,
+} from './mathjs-internals.js';
 
 /** Math.js dependency names required by {@link buildNumericPinv}. */
 export const NUMERIC_PINV_DEPENDENCIES = [
@@ -35,11 +41,18 @@ export const NUMERIC_PINV_DEPENDENCIES = [
   'dot',
   'dotDivide',
   'BigNumber',
+  'Complex',
+  'SparseMatrix',
+  'config',
 ] as const;
+
+type CloneableDecimal = DecimalClass & { clone(config: { precision: number }): DecimalClass };
 
 interface NumericPinvDeps {
   addScalar: TypedFunction;
-  BigNumber: DecimalClass;
+  BigNumber: CloneableDecimal;
+  Complex: ComplexClass;
+  config: { number: string };
   conj: TypedFunction;
   ctranspose: TypedFunction;
   divideScalar: TypedFunction;
@@ -47,6 +60,12 @@ interface NumericPinvDeps {
   dotDivide: TypedFunction;
   matrix(items: unknown[], storage?: string): unknown;
   multiplyScalar: TypedFunction;
+  SparseMatrix: new (data: {
+    index: number[];
+    ptr: number[];
+    size: number[];
+    values: unknown[];
+  }) => unknown;
   subtractScalar: TypedFunction;
   typed: Typed & { convert(value: unknown, type: string): unknown };
   unaryMinus: TypedFunction;
@@ -96,10 +115,8 @@ interface Reflector<T, R> {
 }
 
 interface QRResult<T> {
-  readonly perm: number[];
   readonly q: T[][];
   readonly r: T[][];
-  readonly rank: number;
 }
 
 /** Lazy factory for the numeric `pinv` override on `number` and `BigNumber` instances. */
@@ -137,6 +154,22 @@ export function buildNumericPinv(dependencies: Record<string, unknown>): TypedFu
       }
       const result = pinv2D(raw, rows, cols, deps);
       if (result === null) return ctranspose(x);
+      if (isSparseMatrix(x)) {
+        // The sparse array constructor tests approximate equality with zero, erasing small reciprocals.
+        const index: number[] = [];
+        const ptr = [0];
+        const values: unknown[] = [];
+        for (let j = 0; j < rows; j++) {
+          for (let i = 0; i < cols; i++) {
+            const value = (result[i] as unknown[])[j];
+            if (isExactZero(value)) continue;
+            index.push(i);
+            values.push(value);
+          }
+          ptr.push(index.length);
+        }
+        return new deps.SparseMatrix({ index, ptr, size: [cols, rows], values });
+      }
       return isMatrix(x) ? matrix(result, x.storage()) : result;
     }
     throw new RangeError(`Matrix must be two dimensional (size: [${size.join(', ')}])`);
@@ -261,11 +294,11 @@ const NUMBER_OPS: FieldOps<number, number> = {
   normalizeOutput: (a) => (a === 0 ? 0 : a),
 };
 
-function bigNumberOps(Decimal: DecimalClass): FieldOps<BigNumber, BigNumber> {
+function bigNumberOps(Decimal: DecimalClass, epsilon?: BigNumber): FieldOps<BigNumber, BigNumber> {
   const zero = new Decimal(0);
   const one = new Decimal(1);
   const ten = new Decimal(10);
-  const eps = ten.pow(1 - Decimal.precision);
+  const eps = epsilon ?? ten.pow(1 - Decimal.precision);
   return {
     zero,
     one,
@@ -391,9 +424,15 @@ function pinv1D(
     const FractionType = info.firstFraction.constructor as FractionClass;
     const vec = raw.map((v) => toFraction(v, deps));
     let normSq = new FractionType(0n);
-    for (const v of vec) normSq = normSq.add(v.mul(v));
+    for (const v of vec) {
+      checkEvaluationDeadline();
+      normSq = normSq.add(v.mul(v));
+    }
     if (normSq.n === 0n) return vec.map(() => new FractionType(0n));
-    return vec.map((v) => v.div(normSq));
+    return vec.map((v) => {
+      checkEvaluationDeadline();
+      return v.div(normSq);
+    });
   }
   if (info.hasOther) {
     const out = deps.dotDivide(deps.ctranspose(original), deps.dot(original, original));
@@ -447,16 +486,39 @@ function pinv2D(
     if (mat.some((row) => row.some(isNonFinite))) {
       return Array.from({ length: cols }, () => new Array<unknown>(rows).fill(Number.NaN));
     }
-    return pinv2DField(mat, rows, cols, complexOps(deps));
+    const extend = (entries: Complex[][], span?: number) => {
+      /**
+       * Realification respects multiplication and adjoints, so the first block
+       * column gives the real and imaginary parts of A⁺. Fraction mode must
+       * keep checking every intermediate through the instance's Complex ops.
+       */
+      const block = entries.map((row) => [...row.map((z) => z.re), ...row.map((z) => -z.im)]);
+      for (const row of entries) block.push([...row.map((z) => z.im), ...row.map((z) => z.re)]);
+      // The block doubles both dimensions. Keep the original dimension × epsilon threshold.
+      const inverse = extendedPinv(block, deps.BigNumber, span, Number.EPSILON / 2);
+      return Array.from({ length: cols }, (_, i) =>
+        Array.from(
+          { length: rows },
+          (_, j) =>
+            new deps.Complex(
+              (inverse[i] as number[])[j] as number,
+              (inverse[i + cols] as number[])[j] as number,
+            ),
+        ),
+      );
+    };
+    const ops = complexOps(deps);
+    if (deps.config.number === 'Fraction') return pinv2DField(mat, rows, cols, ops);
+    return needsWiderExponent(mat) ? extend(mat) : pinv2DField(mat, rows, cols, ops, extend);
   }
   if (info.firstBig) {
-    const Decimal = info.firstBig.constructor as DecimalClass;
+    const Decimal = info.firstBig.constructor as CloneableDecimal;
     const mat = raw.map((row) => row.map((v) => toBigNumber(v, deps)));
     if (mat.some((row) => row.some(isNonFinite))) {
       const nanValue = new Decimal(Number.NaN);
       return Array.from({ length: cols }, () => new Array<unknown>(rows).fill(nanValue));
     }
-    return pinv2DField(mat, rows, cols, bigNumberOps(Decimal));
+    return decimalPinv(mat, Decimal);
   }
   if (info.firstFraction) {
     const FractionType = info.firstFraction.constructor as FractionClass;
@@ -467,147 +529,257 @@ function pinv2D(
   if (mat.some((row) => row.some(isNonFinite))) {
     return Array.from({ length: cols }, () => new Array<unknown>(rows).fill(Number.NaN));
   }
-  return pinv2DField(mat, rows, cols, NUMBER_OPS);
+  return needsWiderExponent(mat)
+    ? extendedPinv(mat, deps.BigNumber)
+    : pinv2DField(mat, rows, cols, NUMBER_OPS, (entries, span) =>
+        extendedPinv(entries, deps.BigNumber, span),
+      );
+}
+
+/** Leave room for pivot growth, reciprocals, and squared Householder multipliers. */
+function needsWiderExponent(mat: (number | Complex)[][]): boolean {
+  let smallest = Infinity;
+  let largest = 0;
+  for (const row of mat) {
+    for (const entry of row) {
+      const size = typeof entry === 'number' ? Math.abs(entry) : Math.hypot(entry.re, entry.im);
+      if (size === 0) continue;
+      smallest = Math.min(smallest, size);
+      largest = Math.max(largest, size);
+    }
+  }
+  return largest > 2 ** 1000 || smallest < 2 ** -1000 || smallest < largest * 2 ** -500;
+}
+
+/** Use the instance's decimal exponent range with the original binary64 rank tolerance. */
+function extendedPinv(
+  mat: number[][],
+  Decimal: CloneableDecimal,
+  span?: number,
+  epsilon = Number.EPSILON,
+): number[][] {
+  const wide = mat.map((row) => row.map((value) => new Decimal(value)));
+  return decimalPinv(wide, Decimal, new Decimal(epsilon), span).map((row) =>
+    row.map((value) => value.toNumber()),
+  );
 }
 
 /**
- * Scaled Complete Orthogonal Decomposition pseudoinverse over `ops`.
- *
- * Scales `A` by an exact power of 2 or 10 (`B = A / s`), transposes wide matrices
- * (`(Bᴴ)⁺ = (B⁺)ᴴ`), runs column-pivoted Householder QR (`B P = Q₁ R₁`), and:
- * - For full-rank square matrices (`m === n && r === n`), computes `B⁻¹` via
- *   exact 2×2 formula or partial-pivoting Gauss-Jordan (falling back to
- *   `P R₁⁻¹ Q₁ᴴ`), avoiding Householder `sqrt` rounding on near-singular
- *   full-rank inputs.
- * - For full-column-rank tall matrices (`r === n`), computes `P R₁⁻¹ Q₁ᴴ`.
- * - For rank-deficient matrices (`r < n`), runs unpivoted Householder QR on `R₁ᴴ`
- *   (`R₁ᴴ = Z U`, so `B P = Q₁ Uᴴ Zᴴ`) and computes `P Z (Uᴴ)⁻¹ Q₁ᴴ`.
+ * The dot product that recovers a small cofactor can lose an entire input
+ * exponent span. Reserve that many digits plus guard digits for QR, with a
+ * ceiling of one binary64 exponent span even for unbounded decimal ratios.
+ * A private clone keeps the caller's precision and rank tolerance unchanged.
+ */
+function decimalPinv(
+  mat: BigNumber[][],
+  Decimal: CloneableDecimal,
+  epsilon?: BigNumber,
+  retrySpan?: number,
+): BigNumber[][] {
+  const rows = mat.length;
+  const cols = (mat[0] as BigNumber[]).length;
+  const ops = bigNumberOps(Decimal, epsilon);
+  const refine = (entries: BigNumber[][], span: number) => {
+    checkEvaluationDeadline();
+    const extra = Math.min(span, 632) + 12;
+    const Wide = Decimal.clone({ precision: Decimal.precision + extra });
+    const wide = entries.map((row) => row.map((v) => new Wide(v.toString())));
+    const inverse = pinv2DField(wide, rows, cols, bigNumberOps(Wide, new Wide(ops.eps.toString())));
+    return inverse.map((row) =>
+      row.map((v) => new Decimal(v.toSignificantDigits(Decimal.precision).toString())),
+    );
+  };
+  return retrySpan === undefined
+    ? pinv2DField(mat, rows, cols, ops, refine)
+    : refine(mat, retrySpan);
+}
+
+/**
+ * Complete-pivot rank factorization P A Q = L D U. L and U have unit
+ * diagonals and bounded multipliers, even when the nonzero pivots in D
+ * have wildly different magnitudes. Since L has full column rank and U
+ * has full row rank, A⁺ = Q U⁺ D⁻¹ L⁺ P. Only D is rescaled, so neither
+ * the least-squares weights nor the minimum-norm metric change.
  */
 function pinv2DField<T, R>(
-  mat: readonly (readonly T[])[],
+  a: T[][],
   rows: number,
   cols: number,
   ops: FieldOps<T, R>,
+  refine?: (entries: T[][], span: number) => T[][],
 ): T[][] {
-  let maxAbs = ops.realZero;
-  for (let i = 0; i < rows; i++) {
-    const row = mat[i] as readonly T[];
-    for (let j = 0; j < cols; j++) {
-      const a = ops.abs(row[j] as T);
-      if (ops.gtReal(a, maxAbs)) maxAbs = a;
+  const rowOrder = Array.from({ length: rows }, (_, i) => i);
+  const colOrder = Array.from({ length: cols }, (_, j) => j);
+  const tolerance = ops.mulRealReal(ops.fromIntReal(Math.max(rows, cols)), ops.eps);
+  const magnitude = a.map((row) => row.map(ops.abs));
+  const pivots: T[] = [];
+  let retry: (() => T[][]) | undefined;
+  const cancellationRatio = ops.fromIntReal(1000);
+
+  for (let k = 0; k < Math.min(rows, cols); k++) {
+    checkEvaluationDeadline();
+    let best = ops.realZero;
+    let smallest = ops.realZero;
+    let p = k;
+    let q = k;
+    for (let i = k; i < rows; i++) {
+      const row = a[i] as T[];
+      const scales = magnitude[i] as R[];
+      for (let j = k; j < cols; j++) {
+        const size = ops.abs(row[j] as T);
+        /** Compare each residual with its own cancellation scale
+         * |Aᵢⱼ| + Σ |Lᵢₖ Dₖ Uₖⱼ|. A discarded residual must also leave
+         * the pivot row/column before division by a much smaller pivot. */
+        if (ops.lteReal(size, ops.mulRealReal(scales[j] as R, tolerance))) {
+          row[j] = ops.zero;
+        } else {
+          if (k === 0 && (ops.isZeroReal(smallest) || ops.gtReal(smallest, size))) smallest = size;
+          if (ops.gtReal(size, best)) {
+            best = size;
+            p = i;
+            q = j;
+          }
+        }
+      }
     }
-  }
-  if (ops.isZeroReal(maxAbs)) {
-    return Array.from({ length: cols }, () => new Array<T>(rows).fill(ops.zero));
-  }
-  const scale = ops.powerScale(maxAbs);
-
-  // Orient so m >= n via conjugate transpose when wide: (Aᴴ)⁺ = (A⁺)ᴴ.
-  const transposed = rows < cols;
-  const m = transposed ? cols : rows;
-  const n = transposed ? rows : cols;
-  const b: T[][] = Array.from({ length: m }, (_, i) =>
-    Array.from({ length: n }, (_, j) => {
-      const entry = transposed
-        ? ops.conj((mat[j] as readonly T[])[i] as T)
-        : ((mat[i] as readonly T[])[j] as T);
-      return ops.divReal(entry, scale);
-    }),
-  );
-
-  // Initial largest column 2-norm sets the scale-relative numerical rank tolerance.
-  let maxColNormSq = ops.realZero;
-  for (let j = 0; j < n; j++) {
-    let colSq = ops.realZero;
-    for (let i = 0; i < m; i++) {
-      colSq = ops.addReal(colSq, ops.absSq((b[i] as T[])[j] as T));
+    if (ops.isZeroReal(best)) break;
+    const scale = ops.powerScale(best);
+    if (rows === 2 && cols === 2 && k === 0) {
+      // A direct cofactor preserves a tiny entry that subtracting two O(1) terms in U⁻¹ D⁻¹ L⁻¹ loses.
+      const [a00, a01] = (a[0] as T[]).map((v) => ops.divReal(v, scale)) as [T, T];
+      const [a10, a11] = (a[1] as T[]).map((v) => ops.divReal(v, scale)) as [T, T];
+      const diagonal = ops.mul(a00, a11);
+      const cross = ops.mul(a01, a10);
+      const determinant = ops.sub(diagonal, cross);
+      const bound = ops.mulRealReal(tolerance, ops.addReal(ops.abs(diagonal), ops.abs(cross)));
+      if (ops.gtReal(ops.abs(determinant), bound)) {
+        const entry = (v: T) => ops.normalizeOutput(ops.divReal(ops.div(v, determinant), scale));
+        return [
+          [entry(a11), entry(ops.neg(a01))],
+          [entry(ops.neg(a10)), entry(a00)],
+        ];
+      }
     }
-    if (ops.gtReal(colSq, maxColNormSq)) maxColNormSq = colSq;
-  }
-  const tol = ops.mulRealReal(
-    ops.mulRealReal(ops.fromIntReal(Math.max(m, n)), ops.eps),
-    ops.sqrtReal(maxColNormSq),
-  );
+    // Three lost digits leave about twelve reliable decimal digits in binary64.
+    if (k === 0 && refine && ops.gtReal(best, ops.mulRealReal(smallest, cancellationRatio))) {
+      const exponent = (value: R) =>
+        isBigNumber(value) ? value.e : Math.floor(Math.log10(Number(value)));
+      const span = exponent(best) - exponent(smallest);
+      const original = a;
+      a = a.map((row) => [...row]);
+      retry = () => refine(original, span);
+    }
+    swap(rowOrder, k, p);
+    swap(a, k, p);
+    swap(magnitude, k, p);
+    swap(colOrder, k, q);
+    if (k !== q) {
+      for (const row of a) swap(row, k, q);
+      for (const row of magnitude) swap(row, k, q);
+    }
 
-  const { perm, q: q1, r: rFull, rank } = householderQR(b, m, n, tol, true, ops);
-
-  let pinvScaled: T[][];
-  if (rank === 0) {
-    pinvScaled = Array.from({ length: n }, () => new Array<T>(m).fill(ops.zero));
-  } else if (rank === n) {
-    pinvScaled =
-      (m === n ? invertSquare(b, n, ops) : undefined) ??
-      unpermuteRows(backSubstituteUpper(rFull, q1, n, m, ops), perm);
-  } else {
-    // Rank-deficient (r < n): factor R₁ᴴ = Z U (full column rank r, no pivoting).
-    const r1H: T[][] = Array.from({ length: n }, (_, j) =>
-      Array.from({ length: rank }, (_, i) => ops.conj((rFull[i] as T[])[j] as T)),
-    );
-    const { q: z, r: u } = householderQR(r1H, n, rank, ops.realZero, false, ops);
-    // Solve Uᴴ Y = Q₁ᴴ by forward substitution, then (B P)⁺ = Z Y.
-    const y = forwardSubstituteConjUpper(u, q1, rank, m, ops);
-    const bpPinv = multiplyMatrices(z, y, n, rank, m, ops);
-    pinvScaled = unpermuteRows(bpPinv, perm);
+    const top = a[k] as T[];
+    const pivot = top[k] as T;
+    pivots.push(pivot);
+    const normalized = ops.divReal(pivot, scale);
+    const pivotSize = ops.abs(normalized);
+    for (let i = k + 1; i < rows; i++) {
+      checkEvaluationDeadline();
+      const row = a[i] as T[];
+      const scales = magnitude[i] as R[];
+      const left = row[k] as T;
+      const leftSize = ops.abs(left);
+      if (ops.isZeroReal(leftSize)) continue;
+      for (let j = k + 1; j < cols; j++) {
+        const right = top[j] as T;
+        const rightSize = ops.abs(right);
+        if (ops.isZeroReal(rightSize)) continue;
+        /** Form the difference of products before division to retain small
+         * determinants. Scale the larger factor by a radix power so that
+         * neither the pivot's square nor an extreme ratio is required. */
+        const product = ops.gtReal(leftSize, rightSize)
+          ? ops.mul(ops.divReal(left, scale), right)
+          : ops.mul(left, ops.divReal(right, scale));
+        const difference = ops.sub(ops.mul(row[j] as T, normalized), product);
+        row[j] = ops.div(difference, normalized);
+        scales[j] = ops.addReal(scales[j] as R, ops.divRealReal(ops.abs(product), pivotSize));
+      }
+      row[k] = ops.div(left, pivot);
+    }
+    for (let j = k + 1; j < cols; j++) top[j] = ops.div(top[j] as T, pivot);
   }
 
-  // Undo conjugate transpose (if wide) and undo scaling: A⁺ = B⁺ / scale.
-  if (transposed) {
-    return Array.from({ length: cols }, (_, i) =>
-      Array.from({ length: rows }, (_, j) =>
-        ops.normalizeOutput(ops.divReal(ops.conj((pinvScaled[j] as T[])[i] as T), scale)),
-      ),
-    );
-  }
-  return Array.from({ length: n }, (_, i) =>
-    Array.from({ length: m }, (_, j) =>
-      ops.normalizeOutput(ops.divReal((pinvScaled[i] as T[])[j] as T, scale)),
+  const rank = pivots.length;
+  const l = Array.from({ length: rows }, (_, i) =>
+    Array.from({ length: rank }, (_, j) =>
+      i > j ? ((a[i] as T[])[j] as T) : i === j ? ops.one : ops.zero,
     ),
   );
+  const uh = Array.from({ length: cols }, (_, i) =>
+    Array.from({ length: rank }, (_, j) =>
+      i > j ? ops.conj((a[j] as T[])[i] as T) : i === j ? ops.one : ops.zero,
+    ),
+  );
+  const left = leftInverse(l, rows, rank, ops);
+  const rightH = leftInverse(uh, cols, rank, ops);
+  const result = Array.from({ length: cols }, () => new Array<T>(rows));
+  for (let k = 0; k < rank; k++) {
+    const row = left[k] as T[];
+    for (let i = 0; i < rows; i++) row[i] = ops.div(row[i] as T, pivots[k] as T);
+  }
+  // Reuse one row of U⁺ across all output columns.
+  const right = new Array<T>(rank);
+  for (let j = 0; j < cols; j++) {
+    checkEvaluationDeadline();
+    for (let k = 0; k < rank; k++) right[k] = ops.conj((rightH[k] as T[])[j] as T);
+    const row = result[colOrder[j] as number] as T[];
+    for (let i = 0; i < rows; i++) {
+      let sum = ops.zero;
+      let largest = ops.realZero;
+      for (let k = 0; k < rank; k++) {
+        const term = ops.mul(right[k] as T, (left[k] as T[])[i] as T);
+        sum = ops.add(sum, term);
+        if (retry) {
+          const size = ops.abs(term);
+          if (ops.gtReal(size, largest)) largest = size;
+        }
+      }
+      if (retry && ops.gtReal(largest, ops.mulRealReal(ops.abs(sum), cancellationRatio)))
+        return retry();
+      row[rowOrder[i] as number] = ops.normalizeOutput(sum);
+    }
+  }
+  return result;
 }
 
-/**
- * Thin Householder QR of an `m × n` (`m >= n`) matrix `source` (not mutated).
- * When `pivot` is true, picks the remaining column of largest 2-norm at each step
- * and stops once that norm is `<= tol`. Returns `Q₁` (`m × rank`), `R` (`m × n`),
- * column permutation `perm`, and numerical `rank`.
- */
-function householderQR<T, R>(
-  source: readonly (readonly T[])[],
-  m: number,
-  n: number,
-  tol: R,
-  pivot: boolean,
-  ops: FieldOps<T, R>,
-): QRResult<T> {
-  const r: T[][] = source.map((row) => [...row]);
-  const perm = Array.from({ length: n }, (_, j) => j);
-  const reflectors: Reflector<T, R>[] = [];
-  let rank = 0;
+function swap<T>(row: T[], i: number, j: number): void {
+  [row[i], row[j]] = [row[j] as T, row[i] as T];
+}
 
-  for (let k = 0; k < n; k++) {
-    if (pivot) {
-      let bestCol = k;
-      let bestNormSq = ops.realZero;
-      for (let j = k; j < n; j++) {
-        let normSq = ops.realZero;
-        for (let i = k; i < m; i++) {
-          normSq = ops.addReal(normSq, ops.absSq((r[i] as T[])[j] as T));
+/** Left inverse of a unit lower trapezoid, triangular when square. */
+function leftInverse<T, R>(a: T[][], rows: number, rank: number, ops: FieldOps<T, R>): T[][] {
+  if (rank === rows) {
+    for (let i = 0; i < rank; i++) {
+      checkEvaluationDeadline();
+      const row = a[i] as T[];
+      for (let j = 0; j < i; j++) {
+        let sum = ops.neg(row[j] as T);
+        for (let k = j + 1; k < i; k++) {
+          sum = ops.sub(sum, ops.mul(row[k] as T, (a[k] as T[])[j] as T));
         }
-        if (ops.gtReal(normSq, bestNormSq)) {
-          bestNormSq = normSq;
-          bestCol = j;
-        }
-      }
-      if (ops.lteReal(ops.sqrtReal(bestNormSq), tol)) break;
-      if (bestCol !== k) {
-        [perm[k], perm[bestCol]] = [perm[bestCol] as number, perm[k] as number];
-        for (let i = 0; i < m; i++) {
-          const row = r[i] as T[];
-          [row[k], row[bestCol]] = [row[bestCol] as T, row[k] as T];
-        }
+        row[j] = sum;
       }
     }
+    return a;
+  }
+  const { q, r } = householderQR(a, rows, rank, ops);
+  return backSubstituteUpper(r, q, rank, rows, ops);
+}
 
+/** Thin Householder QR of a full-column-rank unit lower trapezoid, overwriting it with R. */
+function householderQR<T, R>(r: T[][], m: number, n: number, ops: FieldOps<T, R>): QRResult<T> {
+  const reflectors: Reflector<T, R>[] = [];
+  for (let k = 0; k < n; k++) {
     let tailNormSq = ops.realZero;
     for (let i = k + 1; i < m; i++) {
       tailNormSq = ops.addReal(tailNormSq, ops.absSq((r[i] as T[])[k] as T));
@@ -632,23 +804,18 @@ function householderQR<T, R>(
       for (let i = k + 1; i < m; i++) (r[i] as T[])[k] = ops.zero;
 
       applyReflector(r, reflector, k + 1, n, ops);
-    } else if (!pivot && ops.isZeroReal(ops.absSq(x0))) {
-      break;
     }
-
-    rank++;
   }
 
-  // Accumulate thin Q₁ (m × rank) in reverse reflector order: O(m · rank²).
   const q: T[][] = Array.from({ length: m }, (_, i) =>
-    Array.from({ length: rank }, (_, j) => (i === j ? ops.one : ops.zero)),
+    Array.from({ length: n }, (_, j) => (i === j ? ops.one : ops.zero)),
   );
   for (let idx = reflectors.length - 1; idx >= 0; idx--) {
     const reflector = reflectors[idx] as Reflector<T, R>;
-    applyReflector(q, reflector, reflector.start, rank, ops);
+    applyReflector(q, reflector, reflector.start, n, ops);
   }
 
-  return { perm, q, r, rank };
+  return { q, r };
 }
 
 /** Apply Householder reflector `I - β v vᴴ` in place to columns `[colStart, colEnd)` of `target`. */
@@ -661,6 +828,7 @@ function applyReflector<T, R>(
 ): void {
   const len = v.length;
   for (let j = colStart; j < colEnd; j++) {
+    checkEvaluationDeadline();
     let inner = ops.zero;
     for (let i = 0; i < len; i++) {
       inner = ops.add(inner, ops.mul(ops.conj(v[i] as T), (target[start + i] as T[])[j] as T));
@@ -683,6 +851,7 @@ function backSubstituteUpper<T, R>(
 ): T[][] {
   const x: T[][] = Array.from({ length: n }, () => new Array<T>(m));
   for (let i = n - 1; i >= 0; i--) {
+    checkEvaluationDeadline();
     const rRow = r[i] as readonly T[];
     const diag = rRow[i] as T;
     const xRow = x[i] as T[];
@@ -695,132 +864,6 @@ function backSubstituteUpper<T, R>(
     }
   }
   return x;
-}
-
-/** Solve `Uᴴ Y = Q₁ᴴ` where `U` is `rank × rank` upper triangular (`Uᴴ` lower triangular) and `Q₁` is `m × rank`. */
-function forwardSubstituteConjUpper<T, R>(
-  u: readonly (readonly T[])[],
-  q1: readonly (readonly T[])[],
-  rank: number,
-  m: number,
-  ops: FieldOps<T, R>,
-): T[][] {
-  const y: T[][] = Array.from({ length: rank }, () => new Array<T>(m));
-  for (let i = 0; i < rank; i++) {
-    const diag = ops.conj((u[i] as readonly T[])[i] as T);
-    const yRow = y[i] as T[];
-    for (let c = 0; c < m; c++) {
-      let sum = ops.conj((q1[c] as readonly T[])[i] as T);
-      for (let k = 0; k < i; k++) {
-        sum = ops.sub(
-          sum,
-          ops.mul(ops.conj((u[k] as readonly T[])[i] as T), (y[k] as T[])[c] as T),
-        );
-      }
-      yRow[c] = ops.div(sum, diag);
-    }
-  }
-  return y;
-}
-
-/** Multiply `a` (`rows × inner`) by `b` (`inner × cols`). */
-function multiplyMatrices<T, R>(
-  a: readonly (readonly T[])[],
-  b: readonly (readonly T[])[],
-  rows: number,
-  inner: number,
-  cols: number,
-  ops: FieldOps<T, R>,
-): T[][] {
-  return Array.from({ length: rows }, (_, i) => {
-    const aRow = a[i] as readonly T[];
-    return Array.from({ length: cols }, (_, j) => {
-      let sum = ops.zero;
-      for (let k = 0; k < inner; k++) {
-        sum = ops.add(sum, ops.mul(aRow[k] as T, (b[k] as readonly T[])[j] as T));
-      }
-      return sum;
-    });
-  });
-}
-
-/** Invert column permutation: `(P X)[perm[j]] = X[j]`. */
-function unpermuteRows<T>(x: readonly T[][], perm: readonly number[]): T[][] {
-  const result = new Array<T[]>(x.length);
-  for (let j = 0; j < perm.length; j++) {
-    result[perm[j] as number] = x[j] as T[];
-  }
-  return result;
-}
-
-/**
- * Direct inverse of a full-rank `n × n` scaled matrix via 2×2 closed form or
- * partial-pivoting Gauss-Jordan, returning `undefined` if an exact zero pivot
- * appears (so the caller falls back to the already-computed QR solve).
- */
-function invertSquare<T, R>(
-  b: readonly (readonly T[])[],
-  n: number,
-  ops: FieldOps<T, R>,
-): T[][] | undefined {
-  if (n === 1) {
-    const entry = (b[0] as readonly T[])[0] as T;
-    if (ops.isZeroReal(ops.abs(entry))) return undefined;
-    return [[ops.div(ops.one, entry)]];
-  }
-  if (n === 2) {
-    const [a00, a01] = b[0] as readonly [T, T];
-    const [a10, a11] = b[1] as readonly [T, T];
-    const det = ops.sub(ops.mul(a00, a11), ops.mul(a01, a10));
-    if (ops.isZeroReal(ops.abs(det))) return undefined;
-    return [
-      [ops.div(a11, det), ops.div(ops.neg(a01), det)],
-      [ops.div(ops.neg(a10), det), ops.div(a00, det)],
-    ];
-  }
-
-  const a: T[][] = b.map((row) => [...row]);
-  const inv: T[][] = Array.from({ length: n }, (_, i) =>
-    Array.from({ length: n }, (_, j) => (i === j ? ops.one : ops.zero)),
-  );
-
-  for (let col = 0; col < n; col++) {
-    let pivotRow = col;
-    let pivotAbs = ops.abs((a[col] as T[])[col] as T);
-    for (let i = col + 1; i < n; i++) {
-      const cand = ops.abs((a[i] as T[])[col] as T);
-      if (ops.gtReal(cand, pivotAbs)) {
-        pivotAbs = cand;
-        pivotRow = i;
-      }
-    }
-    if (ops.isZeroReal(pivotAbs)) return undefined;
-    if (pivotRow !== col) {
-      [a[col], a[pivotRow]] = [a[pivotRow] as T[], a[col] as T[]];
-      [inv[col], inv[pivotRow]] = [inv[pivotRow] as T[], inv[col] as T[]];
-    }
-
-    const aPivot = a[col] as T[];
-    const invPivot = inv[col] as T[];
-    const diag = aPivot[col] as T;
-    for (let j = col; j < n; j++) aPivot[j] = ops.div(aPivot[j] as T, diag);
-    for (let j = 0; j < n; j++) invPivot[j] = ops.div(invPivot[j] as T, diag);
-
-    for (let i = 0; i < n; i++) {
-      if (i === col) continue;
-      const aRow = a[i] as T[];
-      const factor = aRow[col] as T;
-      if (ops.isZeroReal(ops.abs(factor))) continue;
-      const invRow = inv[i] as T[];
-      for (let j = col; j < n; j++) {
-        aRow[j] = ops.sub(aRow[j] as T, ops.mul(factor, aPivot[j] as T));
-      }
-      for (let j = 0; j < n; j++) {
-        invRow[j] = ops.sub(invRow[j] as T, ops.mul(factor, invPivot[j] as T));
-      }
-    }
-  }
-  return inv;
 }
 
 /**
@@ -842,6 +885,7 @@ function fractionPinv2D(
   let pivotRow = 0;
 
   for (let col = 0; col < cols && pivotRow < rows; col++) {
+    checkEvaluationDeadline();
     let found = -1;
     for (let i = pivotRow; i < rows; i++) {
       if ((rref[i] as Fraction[])[col]?.n !== 0n) {
@@ -861,6 +905,7 @@ function fractionPinv2D(
       const row = rref[i] as Fraction[];
       const factor = row[col] as Fraction;
       if (factor.n === 0n) continue;
+      checkEvaluationDeadline();
       for (let j = col; j < cols; j++) {
         row[j] = (row[j] as Fraction).sub(factor.mul(pRow[j] as Fraction));
       }
@@ -909,6 +954,7 @@ function multiplyFraction(
   return Array.from({ length: rows }, (_, i) => {
     const aRow = a[i] as readonly Fraction[];
     return Array.from({ length: cols }, (_, j) => {
+      checkEvaluationDeadline();
       let sum = zero;
       for (let k = 0; k < inner; k++) {
         sum = sum.add((aRow[k] as Fraction).mul((b[k] as readonly Fraction[])[j] as Fraction));
@@ -929,6 +975,7 @@ function solveFractionSystem(
   const a: Fraction[][] = aSource.map((row) => [...row]);
   const b: Fraction[][] = bSource.map((row) => [...row]);
   for (let col = 0; col < n; col++) {
+    checkEvaluationDeadline();
     let found = col;
     while (found < n && (a[found] as Fraction[])[col]?.n === 0n) found++;
     if (found !== col) {
@@ -946,6 +993,7 @@ function solveFractionSystem(
       const aRow = a[i] as Fraction[];
       const factor = aRow[col] as Fraction;
       if (factor.n === 0n) continue;
+      checkEvaluationDeadline();
       const bRow = b[i] as Fraction[];
       for (let j = col + 1; j < n; j++) {
         aRow[j] = (aRow[j] as Fraction).sub(factor.mul(aPivot[j] as Fraction));

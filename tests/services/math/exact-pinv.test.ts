@@ -117,6 +117,10 @@ describe('pinv under Fraction', () => {
   });
 
   it('uses numeric pinv for rounded-float and BigNumber fallbacks', () => {
+    expect(evaluate('pinv(bignumber([1e80, 0; 0, 1]))').result).toBe('[[1e-80, 0], [0, 1]]');
+    expect(evaluate('round(pinv(number([1e20, 0; 0, pi]))[2, 2] * number(1e6))').result).toBe(
+      '318310',
+    );
     expect(evaluate('round(pinv(number([pi, 1; 3, 7; 1, 1])) * number(100))').result).toBe(
       '[[35, -6, 7], [-16, 17, -1]]',
     );

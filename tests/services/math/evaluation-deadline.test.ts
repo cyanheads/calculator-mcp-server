@@ -194,6 +194,33 @@ describe('exact evaluations within the configured timeout (characterization)', (
 
 describe('cooperative evaluation-deadline enforcement', () => {
   it.each([
+    ['pinv(fraction([3, 4]))', '[3/25, 4/25]'],
+    ['pinv(fraction([1, 2; 3, 4; 5, 6]))', '[[-4/3, -1/3, 2/3], [13/12, 1/3, -5/12]]'],
+  ])('checks explicit Fraction deadlines for %s', async (expression, expected) => {
+    for (const numericType of ['number', 'BigNumber'] as const) {
+      const result = await withAdvancingClockAsync(6_000, () =>
+        runToolContract(calculateTool, { expression, numericType }),
+      );
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          data: { reason: 'evaluation_timeout', recovery: { hint: EVALUATION_TIMEOUT_HINT } },
+        },
+      });
+      expect(textOf(result)).toContain('evaluation_timeout');
+      expect(
+        normalService.evaluateExpression(expression, undefined, undefined, numericType).result,
+      ).toBe(expected);
+    }
+  });
+
+  it('continues checking during explicit Fraction matrix products and solves', () => {
+    const expression = 'pinv(fraction([1,2;3,4;5,6]))';
+    withClockExpiringAtCall(9, () => {
+      expectTimeoutError(() => shortTimeoutService.evaluateExpression(expression));
+    });
+  });
+
+  it.each([
     ['exact-singular-value (norm)', 'norm([3, 4; 4, 3])'],
     ['exact-pinv (pinv)', 'pinv([1, 2; 3, 4; 5, 6])'],
     ['exact-expm (expm)', 'expm([0, 1, 2; 0, 0, 3; 0, 0, 0])'],

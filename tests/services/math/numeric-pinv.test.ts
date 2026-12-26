@@ -164,6 +164,129 @@ describe('pinv characterization (pre-existing working behavior)', () => {
   });
 });
 
+describe('pinv with different row and column scales', () => {
+  it.each([
+    '[S,S;S,1;0,0]',
+    '[S,S,0;S,1,0]',
+    '[S,S;S,1;S,1]',
+    '[S,S,S;S,1,1]',
+    '[S,S,0;S,1,0;0,0,1]',
+    '[S,S,0;S,1,0;0,0,0]',
+    '[S,S,S;S,1,1;S,1,1]',
+    'sparse([S,S;S,1;0,0])',
+    '[S,S;S,1;0,0].toArray()',
+  ])('retains the small cofactor in %s', async (shape) => {
+    /**
+     * With target [1,0,…], the first coordinate stays 1/(S−S²), even when
+     * the other coefficient splits between two identical columns.
+     */
+    for (const numericType of ['number', 'BigNumber'] as const) {
+      const scale = numericType === 'number' ? '1e16' : '1e80';
+      const expression = `pinv(${shape.replaceAll('S', scale)})[1,1]`;
+      const response = await runToolContract(calculateTool, {
+        expression,
+        numericType,
+        precision: 12,
+      });
+      const result = numericType === 'number' ? '-1e-32' : '-1e-160';
+      expect(response.structuredContent).toMatchObject({ result, resultType: numericType });
+      expect(textOf(response)).toContain(`Result: ${result}`);
+    }
+  });
+
+  it.each(['number', 'BigNumber'] as const)(
+    'preserves complex cancellation under %s',
+    async (numericType) => {
+      const expression = 'pinv([1e16*i,1e16;1e16,-i;0,0])[1,1]';
+      const response = await runToolContract(calculateTool, {
+        expression,
+        numericType,
+        precision: 12,
+      });
+      expect(response.structuredContent).toMatchObject({ result: '1e-32i', resultType: 'Complex' });
+      expect(textOf(response)).toContain('Result: 1e-32i');
+    },
+  );
+
+  it('keeps significant digits after cancellation and leaves precision unchanged', () => {
+    for (const scale of ['1000', '1001', '1e12', '1e80', '1e240', '1e632']) {
+      const expr = `pinv([${scale},${scale};${scale},1;${scale},1])[1,1] * (${scale} - ${scale}^2)`;
+      expect(Number(evaluate(`abs(1 - (${expr}))`, 'BigNumber').result)).toBeLessThan(1e-60);
+    }
+    expect(evaluate('config().precision', 'BigNumber').result).toBe('64');
+    expect(evaluate('pinv([1e1000,1e1000;1e1000,1])[1,1]', 'BigNumber').result).toBe('-1e-2000');
+    expect(evaluate('pinv(bignumber([1e80,1e80;1e80,1;0,0]))[1,1]', 'Fraction').result).toBe(
+      '-1e-160',
+    );
+  });
+
+  it.each<[string, NumericType, string, string]>([
+    [
+      'pinv([1,1700000000;1,1700000060]) * [10;16]',
+      'number',
+      '[[-169999990], [0.1]]',
+      'DenseMatrix',
+    ],
+    ['pinv([1e8,1e8+1;1,1])', 'number', '[[-1, 100000001], [1, -100000000]]', 'DenseMatrix'],
+    ['pinv([1,1;1,1e-20])', 'number', '[[-1e-20, 1], [1, -1]]', 'DenseMatrix'],
+    ['pinv([1e16,0;0,1].toArray())', 'number', '[[1e-16, 0], [0, 1]]', 'Array'],
+    ['pinv([1e80,0;0,1])', 'BigNumber', '[[1e-80, 0], [0, 1]]', 'DenseMatrix'],
+    ['pinv([1e200i,0;0,1e-200])', 'number', '[[-1e-200i, 0], [0, 1e+200]]', 'DenseMatrix'],
+  ])('%s keeps both directions under %s', async (expression, numericType, result, resultType) => {
+    const response = await runToolContract(calculateTool, {
+      expression,
+      numericType,
+      precision: 12,
+    });
+    expect(response.structuredContent).toMatchObject({ result, resultType });
+    expect(textOf(response)).toContain(`Result: ${result}`);
+  });
+
+  it.each([
+    ['[1e200,0;0,1e-200;0,2e-200]', '[1e200,1,1;1,1e-199,1e-199]', '[1,0,0;0,2,4]'],
+    ['[0,0,1e200;1e-200,2e-200,0]', '[1,1e-199;1,1e-199;1e200,1]', '[0,2;0,4;1,0]'],
+    ['[1e16,0,0;0,1,1;0,1,1]', '[1e16,1,1;1,4,4;1,4,4]', '[1,0,0;0,1,1;0,1,1]'],
+    [
+      '[1e20,2e20,1;2e20,4e20,0;0,0,1]',
+      '[45e20,45e20,45e20;45e20,45e20,45e20;45,45,45]',
+      '[1,4,-1;2,8,-2;20,-10,25]',
+    ],
+    ['[1e20,1e20;1,2;1,2]', '[1e20,2,2;1e20,2,2]', '[2,-1,-1;-1,1,1]'],
+    ['[0,1i,1i;1e80i,0,0]', '[1,1e80;2,1;2,1]', '[0,-i;-i,0;-i,0]'],
+  ])('checks every entry of %s relative to its own scale', (a, scale, expected) => {
+    for (const mode of ['number', 'BigNumber'] as const) {
+      const error = `max(abs(pinv(${a}) .* ${scale} - ${expected}))`;
+      expect(Number(evaluate(error, mode).result)).toBeLessThan(1e-12);
+    }
+  });
+
+  it('keeps sparse entries smaller than the math.js equality tolerance', () => {
+    for (const mode of ['number', 'BigNumber'] as const) {
+      const expr = 'pinv(sparse([1e80,0;0,1]))';
+      expect(evaluate(expr, mode).resultType).toBe('SparseMatrix');
+      expect(evaluate(`${expr}[1,1]`, mode).result).toBe('1e-80');
+      expect(evaluate(`${expr}[2,2]`, mode).result).toBe('1');
+    }
+  });
+
+  it.each([
+    ['[1e308,1e308;1e308,-1e308]', '[1e308,1e308;1e308,1e308]', '[0.5,0.5;0.5,-0.5]'],
+    ['[1e308,1e308;1e308,1e308]', '[1e308,1e308;1e308,1e308]', '[0.25,0.25;0.25,0.25]'],
+    ['[1e308,0;0,1e-308]', '[1e308,1;1,1e-308]', '[1,0;0,1]'],
+    ['[1e200,1e200;1e-200,-1e-200]', '[1e200,1e-200;1e200,1e-200]', '[0.5,0.5;0.5,-0.5]'],
+    ['[1e308,1e-308;1e308,-1e-308]', '[1e308,1e308;1e-308,1e-308]', '[0.5,0.5;0.5,-0.5]'],
+    ['[1e308,1e308i;1e308,-1e308i]', '[1e308,1e308;1e308,1e308]', '[0.5,0.5;-0.5i,0.5i]'],
+  ])('keeps intermediate products and ratios in range for %s', (a, scale, expected) => {
+    const error = `max(abs(pinv(${a}) .* ${scale} - ${expected}))`;
+    expect(Number(evaluate(error, 'number').result)).toBeLessThan(1e-13);
+  });
+
+  it('preserves the original least-squares weights and minimum norm', () => {
+    assertPinvClose('[100, 0; 0, 1; 0, 2]', '[0.01, 0, 0; 0, 0.2, 0.4]', 'number');
+    assertPinvClose('[1, 2; 2, 4; 100, 200]', '[1, 2, 100; 2, 4, 200] / 50025', 'number');
+  });
+});
+
 describe('pinv fixes for #70 (non-leading pivots, singular square, noisy rank, scales)', () => {
   it.each<[string, string]>([
     ['[0, 2; 0, 3]', '[0, 0; 2/13, 3/13]'],
