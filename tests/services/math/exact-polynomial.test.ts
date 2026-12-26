@@ -53,6 +53,7 @@ describe('polynomialRoot under Fraction with whole roots', () => {
     ['map(polynomialRoot(number(-6), number(3)), typeOf)', '["number"]'],
     // A float with no Fraction value keeps math.js's float arithmetic.
     ['floor(polynomialRoot(-pi, number(1))[1])', '3'],
+    ['floor(polynomialRoot(-pi, number(0), number(1))[1])', '1'],
     // A root that a Complex computed from one goes into is a rounded number.
     ['round(polynomialRoot(i*pi, i))', '[-3]'],
   ])('%s → %s', (expression, result) => {
@@ -79,6 +80,36 @@ describe('polynomialRoot under Fraction with whole roots', () => {
     ['polynomialRoot(i*pi, i)', 'fraction_unsupported'],
     ['polynomialRoot(sqrt(number(1803)), 1)', 'fraction_unsupported'],
     ['polynomialRoot(bignumber("0.1"), 1)', 'fraction_unsupported'],
+    // Float fallback rounds an irrational or non-integer root to a safe integer, simple fraction, or exact-looking Complex.
+    ['polynomialRoot(-(number(1) + number(2^-52)), number(0), number(1))', 'fraction_unsupported'],
+    ['polynomialRoot(number(1) + number(2^-52), number(-2), number(1))', 'fraction_unsupported'],
+    ['polynomialRoot(-number(2^-52), number(0), number(1))', 'fraction_unsupported'],
+    ['polynomialRoot(-number(10^16 + 1), number(0), number(1))', 'fraction_unsupported'],
+    ['polynomialRoot(number(1) + number(2^-52), number(0), number(1))', 'fraction_unsupported'],
+    [
+      'polynomialRoot(-(number(0.25) + number(2^-54)), number(0), number(1)) + [0, 0]',
+      'fraction_unsupported',
+    ],
+    [
+      'polynomialRoot(-(number(0.25) + number(2^-54)), number(0), number(1)) * 2',
+      'fraction_unsupported',
+    ],
+    [
+      'polynomialRoot(-(number(1/9) - number(2^-56)), number(0), number(1)) * 3',
+      'fraction_unsupported',
+    ],
+    [
+      'polynomialRoot(-(number(1) + number(2^-52)), number(3) + number(2^-51)) * 3',
+      'fraction_unsupported',
+    ],
+    [
+      'polynomialRoot(-(number(0.125) + number(2^-55)), number(0), number(0), number(1)) * 2',
+      'fraction_unsupported',
+    ],
+    [
+      'polynomialRoot(number(0.5) + number(2^-53), number(-1), number(1)) * 2',
+      'fraction_unsupported',
+    ],
   ])('%s fails with %s', (expression, reason) => {
     expect(failure(expression).reason).toBe(reason);
   });

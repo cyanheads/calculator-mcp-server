@@ -93,7 +93,10 @@ function decimalRemainder(x: Decimal, y: Decimal): Decimal {
 }
 
 /** The simple fraction a positive float is the nearest double to, by its continued fraction. */
-function simpleFraction(value: number): [numerator: number, denominator: number] | undefined {
+export function simpleFraction(
+  value: number,
+): [numerator: number, denominator: number] | undefined {
+  if (!(value > 0 && Number.isFinite(value))) return undefined;
   let [p0, q0, p1, q1] = [0, 1, 1, 0];
   for (let rest = value; ; ) {
     const whole = Math.floor(rest);

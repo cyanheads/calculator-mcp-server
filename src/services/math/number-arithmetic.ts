@@ -120,8 +120,9 @@ export function numberArithmetic(math: MathJsInstance) {
           const operands = Number.isSafeInteger(x) && Number.isSafeInteger(y);
           const exact = op === 'divide' ? x % y === 0 : Number.isSafeInteger(result);
           if (operands && exact) return result;
-          // A division by zero stays math.js's Infinity or NaN.
-          if (!operands || (op === 'divide' && y === 0)) return result;
+          // A division by zero or non-safe-integer float delegates to base (keeping math.js's
+          // Infinity/NaN and the instance's checked float guards).
+          if (!operands || (op === 'divide' && y === 0)) return (base as Binary)(x, y);
           return new FractionType(BigInt(x))[FRACTION_METHOD[op]](new FractionType(BigInt(y)));
         }
         const result = (base as Binary)(x, y);

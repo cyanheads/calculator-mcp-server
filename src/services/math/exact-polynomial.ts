@@ -19,6 +19,7 @@ import {
   complexRationals,
   exactPart,
   type Gaussian,
+  isVerifiedComplex,
   type Provenance,
   provenanceOf,
   scaled,
@@ -54,7 +55,7 @@ export function exactPolynomialRoot(math: MathJsInstance): MathJsInstance['polyn
   const ComplexType = (math as unknown as { Complex: ComplexClass }).Complex;
   const FractionType = (math as unknown as { Fraction: FractionClass }).Fraction;
   const { roundedValue, verified } = complexRationals(math);
-  const { ofReal } = exactScalars(math);
+  const { ofFloat, ofReal } = exactScalars(math);
 
   /** A coefficient as a Gaussian integer over a denominator, if it has an exact value. */
   const readCoefficient = (x: unknown): [value: Gaussian, d: bigint] | undefined => {
@@ -105,7 +106,24 @@ export function exactPolynomialRoot(math: MathJsInstance): MathJsInstance['polyn
   const polynomialRoot = (constant: unknown, rest: readonly unknown[]): unknown => {
     const given = [constant, ...rest];
     const read = given.map(readCoefficient);
-    if (read.some((coefficient) => coefficient === undefined)) return floatRoots(...given);
+    if (read.some((coefficient) => coefficient === undefined)) {
+      const roots = floatRoots(...given) as unknown[];
+      if (
+        roots.some(
+          (root) =>
+            (typeof root === 'number' && ofFloat(root) !== undefined) ||
+            (isComplex(root) &&
+              (isVerifiedComplex(root) ||
+                (ofFloat(root.re) !== undefined && ofFloat(root.im) !== undefined))),
+        )
+      ) {
+        throw new FractionResultError(
+          'fraction_unsupported',
+          'polynomialRoot rounded a float root to an exact-looking value.',
+        );
+      }
+      return roots;
+    }
     const exact = read as [Gaussian, bigint][];
     while (exact.length > 0 && isZero((exact.at(-1) as [Gaussian, bigint])[0])) exact.pop();
     const listed = () => given.map((x) => (isFraction(x) ? x.toFraction() : String(x))).join(', ');

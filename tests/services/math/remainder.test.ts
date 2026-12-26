@@ -8,6 +8,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { getServerConfig } from '@/config/server-config.js';
 import { initMathService } from '@/services/math/math-service.js';
+import { SIMPLE_FRACTION_LIMIT, simpleFraction } from '@/services/math/remainder.js';
 import { evaluate, failure, type NumericType } from '../../helpers/evaluate.js';
 
 beforeAll(() => {
@@ -100,5 +101,35 @@ describe('mod keeps the floating-point rule elsewhere', () => {
     ['mod(Infinity, 7)', 'BigNumber'],
   ] as const)('%s under %s is undefined', (expression, numericType) => {
     expect(failure(expression, numericType).reason).toBe('undefined_result');
+  });
+});
+
+describe('simpleFraction', () => {
+  it('finds exact continued fractions within SIMPLE_FRACTION_LIMIT', () => {
+    expect(simpleFraction(0.5)).toEqual([1, 2]);
+    expect(simpleFraction(1 / 3)).toEqual([1, 3]);
+    expect(simpleFraction(1e-7)).toEqual([1, 10_000_000]);
+    expect(simpleFraction(2 ** -26)).toEqual([1, SIMPLE_FRACTION_LIMIT]);
+    expect(simpleFraction(1000000.5)).toEqual([2_000_001, 2]);
+  });
+
+  it('rejects non-positive, non-finite, irrational, unsafe, and subnormal values', () => {
+    for (const value of [
+      0,
+      -0,
+      -0.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      Math.sqrt(1803),
+      Math.PI,
+      Math.E,
+      2 ** 53,
+      1e-8,
+      1e-16,
+      Number.MIN_VALUE,
+    ]) {
+      expect(simpleFraction(value)).toBeUndefined();
+    }
   });
 });

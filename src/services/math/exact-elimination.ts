@@ -35,6 +35,10 @@ const EXACT_ELIMINATION: Record<string, readonly string[]> = {
   det: ['createDet'],
   lup: ['createLup'],
   inv: ['createDet', 'createInv'],
+  lsolve: ['createLsolve'],
+  lsolveAll: ['createLsolveAll'],
+  usolve: ['createUsolve'],
+  usolveAll: ['createUsolveAll'],
   lusolve: ['createLup', 'createLsolve', 'createUsolve', 'createLusolve'],
 };
 

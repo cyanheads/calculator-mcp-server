@@ -45,10 +45,34 @@ import {
 import { installExactElimination } from './exact-elimination.js';
 import { exactNormSignatures } from './exact-norm.js';
 import { exactPolynomialRoot } from './exact-polynomial.js';
+import { exactScalars } from './exact-scalar.js';
 import { FractionResultError } from './fraction-failure.js';
-import type { ComplexClass, ComplexValue, Impl, Typed, TypedFunction } from './mathjs-internals.js';
+import type {
+  ComplexClass,
+  ComplexValue,
+  FractionClass,
+  Impl,
+  Typed,
+  TypedFunction,
+} from './mathjs-internals.js';
 import { matrixPowerSignatures } from './matrix-power.js';
 import { installUnitPowers } from './unit-power.js';
+
+/**
+ * Magnitude where IEEE 754 binary64 has at most 3 fractional bits (ULP >= 1/8), so
+ * fractional parts of non-integer products and powers (such as half-integer squares/cubes)
+ * round onto safe integers. Normal-scale cancellations like `(1/pi) * pi`, `1.5 * (2/3)`,
+ * and `cube(cbrt(2))` remain below this threshold.
+ */
+const ROUNDED_INTEGER_FLOOR = 2 ** 49;
+
+/** Minimal Unit shape used when forwarding Unit scalar addition/subtraction. */
+interface UnitScalar {
+  clone(): UnitScalar;
+  equalBase(other: UnitScalar): boolean;
+  fixPrefix: boolean;
+  value: unknown;
+}
 
 /** Install before math.js builds matrix arithmetic around its scalar functions. */
 export function installComplexArithmetic(
@@ -59,12 +83,33 @@ export function installComplexArithmetic(
   carryExactness((math as unknown as { Complex: ComplexClass }).Complex);
   const exact = complexRationals(math);
   const { verified } = exact;
+  const FractionType = (math as unknown as { Fraction: FractionClass }).Fraction;
+  const { ofFloat } = exactScalars(math);
   const typed = math.typed as unknown as Typed & {
     addConversion(
       conversion: { from: string; to: string; convert: Impl },
       options: { override: true },
     ): void;
   };
+  /**
+   * Implicit `number -> Fraction` conversion accepts only safe integers and simple
+   * fractions (`n * d <= 2^26`), rejecting coincidental denominators such as √1803 and
+   * unsafe integers past 2^53. Installed first so every function built below picks it up.
+   */
+  typed.addConversion(
+    {
+      from: 'number',
+      to: 'Fraction',
+      convert: (x: number) => {
+        const value = ofFloat(x);
+        if (value) return value;
+        throw new TypeError(
+          `Cannot implicitly convert a number to a Fraction when there will be a loss of precision (value: ${x}). Use function fraction(x) to convert to Fraction.`,
+        );
+      },
+    },
+    { override: true },
+  );
   const extend = (name: string, signatures: Record<string, Impl>) =>
     typed(name, { ...(namespace[name] as TypedFunction).signatures, ...signatures });
   /**
@@ -78,11 +123,15 @@ export function installComplexArithmetic(
       : x.re === y.re && x.im === y.im;
   const ofNumbers = (name: string) =>
     (namespace[name] as TypedFunction).signatures['number,number'] as Comparison;
+  const exactEqualNumber = exactOnWholeNumbers('equalScalar', ofNumbers('equalScalar'));
   mathImport(
     {
       equalScalar: extend('equalScalar', {
         'Complex,Complex': equal,
-        'number,number': exactOnWholeNumbers('equalScalar', ofNumbers('equalScalar')),
+        'number,number': (x: unknown, y: unknown) =>
+          typeof x === 'number' && typeof y === 'number'
+            ? exactEqualNumber(x, y)
+            : (namespace.equalScalar as TypedFunction)(x, y),
       }),
     },
     { override: true },
@@ -145,17 +194,131 @@ export function installComplexArithmetic(
     { override: true },
   );
   const { add, subtract, multiply, divide } = checkedArithmetic(math, exact);
+  /**
+   * Promote safe-integer plain-number arithmetic to Fraction only when the exact integer
+   * result passes 2^53. Callers that pre-resolve `'number,number'` via `typed.find` (`dot`,
+   * `multiply`, `matAlgo*`) can feed a promoted Fraction back into these implementations, so
+   * any non-number operand delegates back to the full typed function.
+   *
+   * At magnitudes >= 2^49 (ULP >= 1/8), non-integer float products lose fractional bits and
+   * can round onto a safe integer (e.g. `67108864.5 * 67108864.5` rounding `.25` to
+   * `4503599694479360`), which downstream arithmetic would promote as exact. Reject those
+   * while leaving normal-scale products like `(1/pi) * pi` and `1.5 * (2/3)` intact.
+   */
+  const safeBinary = (
+    name: 'addScalar' | 'subtractScalar' | 'multiplyScalar',
+    floatOp: (x: number, y: number) => number,
+    bigOp: (x: bigint, y: bigint) => bigint,
+  ): Impl =>
+    ((x: unknown, y: unknown) => {
+      if (typeof x !== 'number' || typeof y !== 'number') {
+        return (namespace[name] as TypedFunction)(x, y);
+      }
+      const result = floatOp(x, y);
+      if (Number.isSafeInteger(x) && Number.isSafeInteger(y)) {
+        return Number.isSafeInteger(result)
+          ? result
+          : new FractionType(bigOp(BigInt(x), BigInt(y)));
+      }
+      if (
+        name === 'multiplyScalar' &&
+        Math.abs(result) >= ROUNDED_INTEGER_FLOOR &&
+        Number.isSafeInteger(result) &&
+        Number.isFinite(x) &&
+        Number.isFinite(y) &&
+        !Number.isInteger(x) &&
+        !Number.isInteger(y)
+      ) {
+        throw new FractionResultError(
+          'fraction_unsupported',
+          'Float product rounded a non-integer value to a safe integer.',
+        );
+      }
+      return result;
+    }) as Impl;
+  const safeUnary = (
+    name: 'square' | 'cube',
+    floatOp: (x: number) => number,
+    bigOp: (x: bigint) => bigint,
+  ): Impl =>
+    ((x: unknown) => {
+      if (typeof x !== 'number') return (namespace[name] as TypedFunction)(x);
+      const result = floatOp(x);
+      if (Number.isSafeInteger(x)) {
+        return Number.isSafeInteger(result) ? result : new FractionType(bigOp(BigInt(x)));
+      }
+      if (
+        Math.abs(result) >= ROUNDED_INTEGER_FLOOR &&
+        Number.isSafeInteger(result) &&
+        Number.isFinite(x) &&
+        !Number.isInteger(x)
+      ) {
+        throw new FractionResultError(
+          'fraction_unsupported',
+          `${name} rounded a non-integer float to a safe integer.`,
+        );
+      }
+      return result;
+    }) as Impl;
+  /** Rebind `Unit,Unit` so `unit(number(n), ...)` reaches the promoted scalar implementation. */
+  const unitBinary = (name: 'addScalar' | 'subtractScalar'): Impl =>
+    ((x: UnitScalar, y: UnitScalar) => {
+      if (x.value == null) throw new Error('Parameter x contains a unit with undefined value');
+      if (y.value == null) throw new Error('Parameter y contains a unit with undefined value');
+      if (!x.equalBase(y)) throw new Error('Units do not match');
+      const res = x.clone();
+      res.value = (namespace[name] as TypedFunction)(res.value, y.value);
+      res.fixPrefix = false;
+      return res;
+    }) as Impl;
   // Both capture math.js's own functions, so they are built before the import below.
   const normSignatures = exactNormSignatures(math, exact);
   const polynomialRoot = exactPolynomialRoot(math);
   mathImport(
     {
-      addScalar: extend('addScalar', { 'Complex,Complex': add }),
-      subtractScalar: extend('subtractScalar', { 'Complex,Complex': subtract }),
-      multiplyScalar: extend('multiplyScalar', { 'Complex,Complex': multiply }),
+      addScalar: extend('addScalar', {
+        'Complex,Complex': add,
+        'number,number': safeBinary(
+          'addScalar',
+          (x, y) => x + y,
+          (x, y) => x + y,
+        ),
+        'Unit,Unit': unitBinary('addScalar'),
+      }),
+      subtractScalar: extend('subtractScalar', {
+        'Complex,Complex': subtract,
+        'number,number': safeBinary(
+          'subtractScalar',
+          (x, y) => x - y,
+          (x, y) => x - y,
+        ),
+        'Unit,Unit': unitBinary('subtractScalar'),
+      }),
+      multiplyScalar: extend('multiplyScalar', {
+        'Complex,Complex': multiply,
+        'number,number': safeBinary(
+          'multiplyScalar',
+          (x, y) => x * y,
+          (x, y) => x * y,
+        ),
+      }),
       divideScalar: extend('divideScalar', { 'Complex,Complex': divide }),
-      square: extend('square', { Complex: (z: Complex) => multiply(z, z) }),
-      cube: extend('cube', { Complex: (z: Complex) => multiply(multiply(z, z), z) }),
+      square: extend('square', {
+        Complex: (z: Complex) => multiply(z, z),
+        number: safeUnary(
+          'square',
+          (x) => x * x,
+          (x) => x * x,
+        ),
+      }),
+      cube: extend('cube', {
+        Complex: (z: Complex) => multiply(multiply(z, z), z),
+        number: safeUnary(
+          'cube',
+          (x) => x * x * x,
+          (x) => x * x * x,
+        ),
+      }),
       abs: extend('abs', { Complex: exact.magnitude }),
       re: extend('re', { Complex: exact.re }),
       im: extend('im', { Complex: exact.im }),
@@ -197,8 +360,6 @@ export function installComplexArithmetic(
       factories.createDivide,
       factories.createDot,
       factories.createQr,
-      factories.createUsolve,
-      factories.createUsolveAll,
     ] as never,
     { override: true },
   );
@@ -261,9 +422,54 @@ export function installExactComplex(
   };
 
   const powSignatures = (namespace.pow as TypedFunction).signatures;
+  const FractionType = (math as unknown as { Fraction: FractionClass }).Fraction;
+  const numberPow = powSignatures['number,number'] as (x: number, y: number) => unknown;
   const complexPow = powSignatures['Complex,Complex'] as (x: Complex, y: Complex) => Complex;
   const fractionPow = powSignatures['Fraction,Fraction'] as (x: Fraction, y: Fraction) => unknown;
   const bigNumberPow = powSignatures['BigNumber,BigNumber'] as (x: unknown, y: unknown) => unknown;
+  const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+  /**
+   * Promote non-negative safe-integer powers to Fraction past 2^53 via `fractionPow` so
+   * digit limits apply. Negative/non-integer exponents stay floats, while a non-integer
+   * float raised to a positive integer exponent never has an exact integer value and is
+   * rejected if float rounding lands it on a non-zero safe integer.
+   */
+  const powNumberNumber = (x: unknown, y: unknown): unknown => {
+    if (typeof x !== 'number' || typeof y !== 'number') {
+      return (namespace.pow as TypedFunction)(x, y);
+    }
+    if (!(Number.isSafeInteger(x) && Number.isSafeInteger(y) && y >= 0)) {
+      const result = numberPow(x, y);
+      if (
+        typeof result === 'number' &&
+        Math.abs(result) >= ROUNDED_INTEGER_FLOOR &&
+        Number.isSafeInteger(result) &&
+        Number.isFinite(x) &&
+        !Number.isInteger(x) &&
+        Number.isSafeInteger(y) &&
+        y > 0
+      ) {
+        throw new FractionResultError(
+          'fraction_unsupported',
+          'pow rounded a non-integer float power to a safe integer.',
+        );
+      }
+      return result;
+    }
+    if (y === 0 || y === 1 || x === 0 || x === 1 || x === -1) return numberPow(x, y);
+    const result = numberPow(x, y);
+    if (
+      y <= 52 &&
+      typeof result === 'number' &&
+      Math.abs(result) <= Number.MAX_SAFE_INTEGER + 1024
+    ) {
+      const exactPower = BigInt(x) ** BigInt(y);
+      if (exactPower >= -MAX_SAFE_BIGINT && exactPower <= MAX_SAFE_BIGINT) {
+        return Number(exactPower);
+      }
+    }
+    return fractionPow(new FractionType(BigInt(x)), new FractionType(BigInt(y)));
+  };
   const typed = math.typed as unknown as { convert(value: unknown, type: string): unknown };
   const convert = typed.convert.bind(typed);
   // `z ^ (p/q)`: the exact q-th root that complex.js's principal root stands for, raised to p.
@@ -332,6 +538,7 @@ export function installExactComplex(
       pow: extend('pow', {
         ...matrixPowerSignatures(math, true),
         ...unitPowers.pow,
+        'number,number': powNumberNumber,
         'Complex,Fraction': powComplexFraction,
         'Complex,Complex': powComplexComplex,
         'number,Fraction': (x: number, y: Fraction) =>

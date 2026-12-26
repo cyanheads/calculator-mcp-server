@@ -5,7 +5,8 @@
  */
 
 import { type Fraction, isFraction, type MathJsInstance } from 'mathjs';
-import { SIMPLE_FRACTION_LIMIT } from './remainder.js';
+import type { FractionClass } from './mathjs-internals.js';
+import { SIMPLE_FRACTION_LIMIT, simpleFraction } from './remainder.js';
 
 /** A rational as a signed numerator and a positive denominator. */
 export type SignedRatio = readonly [n: bigint, d: bigint];
@@ -23,12 +24,15 @@ export const isSimple = ({ n, d }: Fraction): boolean => n * d <= SIMPLE_FRACTIO
  */
 export function exactScalars(math: MathJsInstance) {
   const { convert } = math.typed as unknown as { convert(value: unknown, type: string): unknown };
+  const FractionType = (math as unknown as { Fraction: FractionClass }).Fraction;
   /** A float's Fraction, or `undefined` for one without: a rounded value such as `pi`, or a non-finite one. */
   const ofFloat = (x: number): Fraction | undefined => {
     if (!Number.isFinite(x)) return undefined;
-    const fraction = math.fraction(x) as Fraction;
-    const isReadable = Number.isSafeInteger(x) || isSimple(fraction);
-    return isReadable && fraction.valueOf() === x ? fraction : undefined;
+    if (Number.isSafeInteger(x)) return new FractionType(BigInt(x));
+    const parts = simpleFraction(Math.abs(x));
+    return (
+      parts && new FractionType(x < 0 ? -BigInt(parts[0]) : BigInt(parts[0]), BigInt(parts[1]))
+    );
   };
   /**
    * The value of a Fraction, bigint, float, boolean, or numeric string, or `undefined`

@@ -603,3 +603,189 @@ describe('complex text in Fraction mode', () => {
     0,
   );
 });
+
+describe('plain-number arithmetic and float conversions under Fraction', () => {
+  it.each([
+    ['number(0.5) * 2', '1/1', 'Fraction'],
+    ['number(3.5) + 1/2', '4/1', 'Fraction'],
+    ['number(0.1) + 0.2', '3/10', 'Fraction'],
+    ['number(1/3) * 3', '1/1', 'Fraction'],
+    ['round(pi * number(2))', '6', 'number'],
+    ['round(number(1.5) * number(2))', '3', 'number'],
+    ['ones(2,2) + identity(2)', '[[2, 1], [1, 2]]', 'DenseMatrix'],
+    ['log2(number(2) * number(4))', '3', 'number'],
+    ['number(1)/number(49)*number(49) == number(1)', 'true', 'boolean'],
+    ['number(2^60) > 2^60 - 1', 'true', 'boolean'],
+    ['fraction(sqrt(number(1803)))', '224263800/5281549', 'Fraction'],
+    ['number(94906265) * number(94906265)', '9007199136250225', 'number'],
+    ['number(2)^number(52)', '4503599627370496', 'number'],
+  ] as const)('keeps %s → %s (%s)', (expression, result, resultType) => {
+    expect(evaluate(expression)).toEqual({ result, resultType });
+  });
+
+  it.each([
+    // Safe-integer overflow promotes scalar arithmetic to Fraction.
+    ['mod(number(134217729) * number(134217729), 10)', '1/1'],
+    ['number(134217729) * number(134217729)', '18014398777917441/1'],
+    ['number(9007199254740991) + number(2) - number(9007199254740991)', '2/1'],
+    ['mod(number(9007199254740991) + number(2), 10)', '3/1'],
+    ['mod(number(-9007199254740991) - number(2), 10)', '7/1'],
+    ['number(-9007199254740991) - number(2)', '-9007199254740993/1'],
+    ['mod(square(number(134217729)), 10)', '1/1'],
+    ['mod(cube(number(2097153)), 10)', '7/1'],
+    ['cube(number(-2097153))', '-9223385231000600577/1'],
+    ['mod(number(3)^number(39), 10)', '7/1'],
+    ['number(2)^number(60)', '1152921504606846976/1'],
+    ['number(-2)^number(53)', '-9007199254740992/1'],
+    ['(unit(number(9007199254740991), "m") + unit(number(2), "m")) to m', '9007199254740993/1 m'],
+    ['(unit(number(-9007199254740991), "m") - unit(number(2), "m")) to m', '-9007199254740993/1 m'],
+    // Matrix multiply (dense, sparse, vector) and dot product promote cleanly across typed.find.
+    ['number([134217729, 134217728]) * number([134217729; -134217730])', '[1/1]'],
+    ['dot(number([134217729, 134217728]), number([134217729, -134217730]))', '1/1'],
+    [
+      '(number([134217729, 134217728; 1, 0]) * sparse(number([134217729; -134217730])))[1, 1]',
+      '1/1',
+    ],
+    [
+      '(sparse(number([134217729, 134217728; 1, 0])) * number([134217729; -134217730]))[1, 1]',
+      '1/1',
+    ],
+    [
+      '(sparse(number([[134217729, 134217728]])) * sparse(number([134217729; -134217730])))[1, 1]',
+      '1/1',
+    ],
+    // Cancellation to exact zero in sparse multiply hits typed.find(isZero, ['number']) with a Fraction
+    // and drops the zero entry (reading back as sparse zero 0), while a non-zero difference stays stored.
+    ['(number([[134217729, -134217729]]) * sparse(number([134217729; 134217729])))[1, 1]', '0'],
+    [
+      '(number([[134217729, -134217729]]) * sparse(number([134217729; 134217728])))[1, 1]',
+      '134217729/1',
+    ],
+    // Dense/sparse/collection operations built on promoted scalars.
+    ['dotMultiply(number([134217729, 2]), number([134217729, 3]))', '[18014398777917441/1, 6]'],
+    ['dotPow(number([134217729, 2]), number(2))', '[18014398777917441/1, 4]'],
+    ['sum(number([9007199254740991, 2]))', '9007199254740993/1'],
+    ['sum([number(9007199254740991), 2])', '9007199254740993/1'],
+    ['prod(number([134217729, 134217729]))', '18014398777917441/1'],
+    ['prod([number(134217729), 134217729])', '18014398777917441/1'],
+    ['cumsum(number([9007199254740991, 2]))', '[9007199254740991, 9007199254740993/1]'],
+    ['cross(number([134217729, 134217728, 0]), number([134217730, 134217729, 0]))', '[0, 0, 1/1]'],
+    ['kron(number([134217729]), number([134217729]))', '[18014398777917441/1]'],
+    ['kron([number(134217729)], [134217729])', '[18014398777917441/1]'],
+    ['trace(number([9007199254740991, 0; 0, 2]))', '9007199254740993/1'],
+    ['mean(number([9007199254740991, 9007199254740991, 9007199254740989]))', '27021597764222971/3'],
+    ['mean([number(9007199254740991), 9007199254740991, 9007199254740989])', '27021597764222971/3'],
+    ['median(number([9007199254740991, 9007199254740991]))', '9007199254740991/1'],
+    ['variance(number([9007199254740991, 9007199254740991, 9007199254740989]))', '4/3'],
+    ['variance(number([0, 134217729]))', '18014398777917441/2'],
+    ['variance(number([1, 134217730]))', '18014398777917441/2'],
+    ['variance(number([0, 134217729]), "uncorrected")', '18014398777917441/4'],
+    ['variance(number([0, 134217729]), "biased")', '6004799592639147/2'],
+    [
+      'variance(number([0, 134217729; 0, 134217729]), 2)',
+      '[18014398777917441/2, 18014398777917441/2]',
+    ],
+    ['variance(number([0, 1, 134217729]))', '18014398643699713/3'],
+    ['variance(number([0, 3]))', '9/2'],
+    ['variance(number([0, 2]))', '2'],
+    ['std(number([9007199254740991, 9007199254740989]), "uncorrected")', '1/1'],
+    ['std(number([0, 134217729]), "uncorrected")', '134217729/2'],
+    [
+      'mad(number([-9007199254740990, -9007199254740990, 0, 1, 9007199254740990, 9007199254740990]))',
+      '18014398509481979/2',
+    ],
+    ['diff(number([-9007199254740991, 2]))', '[9007199254740993/1]'],
+    [
+      'lsolve(number([1, 0; 134217729, 1]), number([134217729; 0]))',
+      '[[134217729], [-18014398777917441/1]]',
+    ],
+    ['lsolve(number([4, 0; 134217729, 1]), number([134217729; 0]))[2, 1]', '-18014398777917441/4'],
+    [
+      'usolve(number([1, 134217729; 0, 1]), number([0; 134217729]))',
+      '[[-18014398777917441/1], [134217729]]',
+    ],
+    ['usolve(number([1, 134217729; 0, 4]), number([0; 134217729]))[1, 1]', '-18014398777917441/4'],
+    ['dot([number(134217729), 134217728], [number(134217729), -134217730])', '1/1'],
+    // Explicit number-typed matrices whose entries promote to Fraction still chain cleanly.
+    [
+      '(matrix([134217729], "dense", "number") .* matrix([134217729], "dense", "number")) == [18014398777917441]',
+      '[true]',
+    ],
+  ])('promotes %s → %s without rounding', (expression, expected) => {
+    expect(evaluate(expression).result).toBe(expected);
+  });
+
+  it('enforces pow digit limits when promoting safe integers', () => {
+    const { reason, message, cpuMs } = failure('number(2)^number(10000000)');
+    expect(reason).toBe('result_too_large');
+    expect(message).toContain('pow()');
+    expect(cpuMs).toBeLessThan(100);
+  });
+
+  it.each([
+    'sqrt(number(1803)) * 1',
+    'sqrt(number(1803)) + 1',
+    'sqrt(number(1803)) - 1',
+    'sqrt(number(1803)) / 1',
+    'sqrt(number(1803)) ^ 1',
+    'mod(sqrt(number(1803)), 1)',
+    'dot([sqrt(number(1803))], [1])',
+    'sum([sqrt(number(1803)), 1])',
+    'sqrt(number(1803)) == 1',
+    'compare(sqrt(number(1803)), 1)',
+    'number(10^16 + 1) * 1',
+    'number(2^60) * 1',
+    'number(1e-8) + 1',
+    'std(number([0, 134217729]))',
+    'std(number([0, 2]))',
+    'mean(number([0, 134217729]))',
+    'variance(number([0.5, 134217729.5]))',
+    'number(67108864.5) * number(67108864.5)',
+    'number(67108864.5) * number(67108864.5) + number(67108864.5) * number(67108864.5)',
+    'square(number(67108864.5))',
+    'square(number(67108864.5)) + square(number(67108864.5))',
+    'number(67108864.5)^number(2)',
+    'number(67108864.5)^number(2) + number(67108864.5)^number(2)',
+    'cube(number(131072.5))',
+    'cube(number(131072.5)) * 4',
+  ])('rejects coincidental or unsafe float-to-Fraction conversion in %s', (expression) => {
+    const { reason, cpuMs } = failure(expression);
+    expect(reason).toBe('fraction_unsupported');
+    expect(cpuMs).toBeLessThan(200);
+  });
+
+  it.each([
+    ['round(pinv(number([pi, 0; 0, pi])) * number(pi))', '[[1, 0], [0, 1]]', 'DenseMatrix'],
+    ['number(1.5) * number(2/3)', '1', 'number'],
+    ['cube(cbrt(number(2)))', '2', 'number'],
+  ])('keeps normal-scale float products and powers intact for %s', (expression, expected, type) => {
+    const out = evaluate(expression);
+    expect(out.result).toBe(expected);
+    expect(out.resultType).toBe(type);
+  });
+
+  it('surfaces promoted results and float conversion refusals on both tool surfaces', async () => {
+    const ok = await runToolContract(calculateTool, {
+      expression: 'mod(number(134217729) * number(134217729), 10)',
+      numericType: 'Fraction',
+    });
+    expect(ok.isError).not.toBe(true);
+    expect(ok.structuredContent).toMatchObject({ result: '1/1', resultType: 'Fraction' });
+    expect(textOf(ok)).toContain('Result: 1/1');
+
+    const bad = await runToolContract(calculateTool, {
+      expression: 'sqrt(number(1803)) * 1',
+      numericType: 'Fraction',
+    });
+    expect(bad.isError).toBe(true);
+    expect(bad.structuredContent).toMatchObject({
+      error: {
+        data: {
+          reason: 'fraction_unsupported',
+          recovery: { hint: expect.stringContaining('numericType "number" or "BigNumber"') },
+        },
+      },
+    });
+    expect(textOf(bad)).toContain('reason fraction_unsupported');
+  });
+});

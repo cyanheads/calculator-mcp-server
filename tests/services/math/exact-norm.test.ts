@@ -5,9 +5,11 @@
  */
 
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { all, create, type FactoryFunctionMap } from 'mathjs';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { getServerConfig } from '@/config/server-config.js';
 import { calculateTool } from '@/mcp-server/tools/definitions/calculate.tool.js';
+import { exactScalars } from '@/services/math/exact-scalar.js';
 import { initMathService, MathService } from '@/services/math/math-service.js';
 import { evaluate, failure, textOf } from '../../helpers/evaluate.js';
 
@@ -128,6 +130,8 @@ describe('norm under Fraction', () => {
     ['norm([number(3.5)*i,0])', '7/2', 'Fraction'],
     ['norm([number(4.5)*i,6],"fro")', '15/2', 'Fraction'],
     ['norm([number(3.5)*i,1;0,0],"inf")', '9/2', 'Fraction'],
+    // Promoting safe-integer multiplication past 2^53 keeps 94906267^2 exact.
+    ['norm([number(94906267)*number(94906267)])', '9007199515875289/1', 'Fraction'],
   ])('%s → %s (%s)', (expression, result, resultType) => {
     expect(evaluate(expression)).toEqual({ result, resultType });
   });
@@ -156,9 +160,9 @@ describe('norm under Fraction', () => {
     ['norm([number(1/3)*i,0])', 'fraction_unsupported'],
     // The floats 0.7 and 0.3 add up to 1 − 2^-54, whose nearest float is 1.
     ['norm([i*number(0.7),i*number(0.3)],1)', 'fraction_unsupported'],
-    // √1803 is the float nearest to 224263800/5281549, and 94906267² rounds past 2^53.
+    // √1803 is the float nearest to 224263800/5281549, and number(94906267^2) is an already-rounded unsafe float.
     ['norm([sqrt(number(1803))])', 'fraction_unsupported'],
-    ['norm([number(94906267)*number(94906267)])', 'fraction_unsupported'],
+    ['norm([number(94906267^2)])', 'fraction_unsupported'],
     ['norm([3,4],number(10000000))', 'result_too_large'],
   ])('%s fails with %s', (expression, reason) => {
     expect(failure(expression).reason).toBe(reason);
@@ -477,5 +481,75 @@ describe('norm through the calculate tool, under Fraction', () => {
     expect(error.data.reason).toBe('fraction_unsupported');
     expect(error.data.recovery.hint).not.toBe('');
     expect(textOf(response)).toContain('fraction_unsupported');
+  });
+});
+
+describe('ofFloat and number-matrix decompositions under Fraction', () => {
+  const math = create(all as FactoryFunctionMap, { number: 'Fraction' });
+  const { ofFloat } = exactScalars(math);
+
+  it('reads exact safe integers and simple fractions while rejecting irrationals and unsafe integers', () => {
+    expect(ofFloat(0)?.toFraction()).toBe('0');
+    expect(ofFloat(-0)?.toFraction()).toBe('0');
+    expect(ofFloat(Number.MAX_SAFE_INTEGER)?.toFraction()).toBe('9007199254740991');
+    expect(ofFloat(-Number.MAX_SAFE_INTEGER)?.toFraction()).toBe('-9007199254740991');
+    expect(ofFloat(0.5)?.toFraction()).toBe('1/2');
+    expect(ofFloat(-1 / 3)?.toFraction()).toBe('-1/3');
+    expect(ofFloat(1e-4)?.toFraction()).toBe('1/10000');
+    expect(ofFloat(Math.sqrt(1803))).toBeUndefined();
+    expect(ofFloat(Math.PI)).toBeUndefined();
+    expect(ofFloat(Math.E)).toBeUndefined();
+    expect(ofFloat(2 ** 53)).toBeUndefined();
+    expect(ofFloat(-(2 ** 53))).toBeUndefined();
+    expect(ofFloat(Number.POSITIVE_INFINITY)).toBeUndefined();
+    expect(ofFloat(Number.NaN)).toBeUndefined();
+  });
+
+  it('keeps diagonal sylvester on number() matrices exact', () => {
+    expect(
+      evaluate('sylvester(number([1,0;0,2]), number([3,0;0,4]), number([1,2;3,4]))').result,
+    ).toBe('[[1/4, 2/5], [3/5, 2/3]]');
+  });
+
+  it('resolves simple fractions up to n*d <= 2^26 and rejects tiny floats quickly', () => {
+    expect(ofFloat(2 ** -26)?.toFraction()).toBe('1/67108864');
+    expect(ofFloat(-(2 ** -26))?.toFraction()).toBe('-1/67108864');
+    expect(ofFloat(1000000.5)?.toFraction()).toBe('2000001/2');
+    expect(ofFloat(-1000000.5)?.toFraction()).toBe('-2000001/2');
+    expect(ofFloat(1e-7)?.toFraction()).toBe('1/10000000');
+
+    const started = process.threadCpuUsage();
+    for (const tiny of [1e-8, -1e-8, 1e-16, 1e-300, Number.MIN_VALUE]) {
+      expect(ofFloat(tiny)).toBeUndefined();
+    }
+    const usage = process.threadCpuUsage(started);
+    expect((usage.user + usage.system) / 1000).toBeLessThan(20);
+  });
+
+  it.each([
+    ['round(lyap(number([1,2;3,4]), number([1,0;0,1])))', '[[1, -1], [-1, 0]]'],
+    ['round(schur(number([1,2;3,4])).T)', '[[5, -1], [0, 0]]'],
+    [
+      'round(sylvester(number([1,2;3,4]), number([1,2;3,4]), number([1,0;0,1])))',
+      '[[-1, 1], [1, 0]]',
+    ],
+  ])('%s completes well under 500 ms with expected result', (expression, expected) => {
+    const started = process.threadCpuUsage();
+    expect(evaluate(expression).result).toBe(expected);
+    const usage = process.threadCpuUsage(started);
+    expect((usage.user + usage.system) / 1000).toBeLessThan(500);
+  });
+
+  it('returns lyap on number() matrices on both tool surfaces', async () => {
+    const response = await runToolContract(calculateTool, {
+      expression: 'round(lyap(number([1,2;3,4]), number([1,0;0,1])))',
+      numericType: 'Fraction',
+    });
+    expect(response.isError).not.toBe(true);
+    expect(response.structuredContent).toMatchObject({
+      result: '[[1, -1], [-1, 0]]',
+      resultType: 'DenseMatrix',
+    });
+    expect(textOf(response)).toContain('Result: [[1, -1], [-1, 0]]');
   });
 });

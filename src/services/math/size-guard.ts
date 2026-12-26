@@ -40,6 +40,7 @@ import {
 import { exactRoundingSignatures, type RoundingFunction } from './complex-rounding.js';
 import { type Comparison, exactOrderingSignatures, ORDERINGS } from './exact-comparison.js';
 import type { TypedFunction } from './mathjs-internals.js';
+import { type NumberOperation, numberArithmetic } from './number-arithmetic.js';
 import { exactModSignatures } from './remainder.js';
 
 /**
@@ -1031,7 +1032,7 @@ export function installSizeGuards(
     // existing transform makes math.js resolve the new function immediately.
     if (name in transformNamespace) {
       delete transformNamespace[name];
-      transformFactories.push(wrappedFactory(factoryFor(name, 'Transform'), wrap));
+      transformFactories.push(wrappedFactory(factoryFor(name, 'Transform'), wrap, adjust));
     }
   };
 
@@ -1056,12 +1057,40 @@ export function installSizeGuards(
     addGuard(name, broadcastGuard(name), selectCollections, orderings.get(name));
   }
   if (isFractionInstance) {
+    /**
+     * Statistics that divide before doing further arithmetic (`variance` and `median`,
+     * which `std` and `mad` build on) keep safe-integer quotients exact as Fractions so
+     * a non-integer mean or median never rounds a later square or difference onto a
+     * safe integer (e.g. `variance(number([0, 134217729]))`).
+     */
+    const numbers = numberArithmetic(math);
+    const exactScalarDeps =
+      (ops: Record<string, NumberOperation>): Adjustment =>
+      (deps) => {
+        const adjusted = { ...deps };
+        for (const [dep, op] of Object.entries(ops)) {
+          adjusted[dep] = numbers.operation(op, false)(deps[dep]);
+        }
+        return adjusted;
+      };
+    const exactStatistics = new Map<string, Adjustment>([
+      [
+        'variance',
+        exactScalarDeps({
+          add: 'add',
+          subtract: 'subtract',
+          multiply: 'multiply',
+          divide: 'divide',
+        }),
+      ],
+      ['median', exactScalarDeps({ add: 'add', divide: 'divide' })],
+    ]);
     for (const name of FRACTION_WHOLE_NUMBER_FUNCTIONS) {
       if (WHOLE_NUMBER_ARGS[name] === DIGITS) {
         const correct = exactRoundingSignatures(math, name as RoundingFunction);
         addGuard(name, roundingGuard(name), selectAll, correctDispatch(name, correct));
       } else {
-        addGuard(name, undefined, selectAll);
+        addGuard(name, undefined, selectAll, exactStatistics.get(name));
       }
     }
   }
