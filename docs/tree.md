@@ -1,6 +1,6 @@
 # calculator-mcp-server - Directory Structure
 
-Generated on: 2026-12-23 06:44:13
+Generated on: 2026-12-26 01:21:48
 
 ```text
 calculator-mcp-server/
@@ -32,6 +32,7 @@ calculator-mcp-server/
 │   ├── 0.6.x/
 │   ├── 0.7.x/
 │   ├── 0.8.x/
+│   ├── 0.9.x/
 │   └── template.md
 ├── claude-plans/
 ├── docs/
@@ -164,6 +165,7 @@ calculator-mcp-server/
 │   │       ├── complex-rounding.ts
 │   │       ├── date-functions.ts
 │   │       ├── dyadic-power.ts
+│   │       ├── evaluation-deadline.ts
 │   │       ├── exact-comparison.ts
 │   │       ├── exact-eigs.ts
 │   │       ├── exact-elimination.ts
@@ -189,6 +191,7 @@ calculator-mcp-server/
 │   │       ├── modular-matrix.ts
 │   │       ├── notation.ts
 │   │       ├── number-arithmetic.ts
+│   │       ├── numeric-pinv.ts
 │   │       ├── remainder.ts
 │   │       ├── size-guard.ts
 │   │       ├── types.ts
@@ -221,6 +224,7 @@ calculator-mcp-server/
 │           ├── complex-rounding.test.ts
 │           ├── date-functions.test.ts
 │           ├── dispatch.test.ts
+│           ├── evaluation-deadline.test.ts
 │           ├── exact-comparison.test.ts
 │           ├── exact-eigs.test.ts
 │           ├── exact-elimination.test.ts
@@ -235,6 +239,7 @@ calculator-mcp-server/
 │           ├── math-service.test.ts
 │           ├── matrix-power.test.ts
 │           ├── notation.test.ts
+│           ├── numeric-pinv.test.ts
 │           ├── remainder.test.ts
 │           ├── size-guard.test.ts
 │           └── unit-values.test.ts
