@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.10.0](changelog/0.10.x/0.10.0.md) — 2026-12-26 · ⚠️ Breaking
+
+Fraction mode now rejects more rounded intermediate results before floor or ceil can use them.
+
 ## [0.9.0](changelog/0.9.x/0.9.0.md) — 2026-12-25 · ⚠️ Breaking
 
 Scaled orthogonal pinv, exact Fraction plain-number arithmetic past 2^53, continued-fraction ofFloat, and cooperative timeout checks in exact BigInt loops. Breaking: Fraction mode tightens float-to-Fraction and polynomialRoot guards and promotes overflowing or fractional integer reductions to Fraction.

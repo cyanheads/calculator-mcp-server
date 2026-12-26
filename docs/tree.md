@@ -1,6 +1,6 @@
 # calculator-mcp-server - Directory Structure
 
-Generated on: 2026-12-26 01:21:48
+Generated on: 2026-12-26 13:57:45
 
 ```text
 calculator-mcp-server/
@@ -25,6 +25,7 @@ calculator-mcp-server/
 │   └── settings.json
 ├── changelog/
 │   ├── 0.1.x/
+│   ├── 0.10.x/
 │   ├── 0.2.x/
 │   ├── 0.3.x/
 │   ├── 0.4.x/
