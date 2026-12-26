@@ -4,7 +4,7 @@ All notable changes to this project. Each entry links to its full per-version fi
 
 ## [0.9.0](changelog/0.9.x/0.9.0.md) — 2026-12-25 · ⚠️ Breaking
 
-Scaled orthogonal pinv, exact Fraction plain-number arithmetic past 2^53, continued-fraction ofFloat, and cooperative timeout checks in exact BigInt loops. Breaking: Fraction mode tightens float-to-Fraction and polynomialRoot guards and promotes overflowing integer reductions to Fraction.
+Scaled orthogonal pinv, exact Fraction plain-number arithmetic past 2^53, continued-fraction ofFloat, and cooperative timeout checks in exact BigInt loops. Breaking: Fraction mode tightens float-to-Fraction and polynomialRoot guards and promotes overflowing or fractional integer reductions to Fraction.
 
 ## [0.8.0](changelog/0.8.x/0.8.0.md) — 2026-12-22 · ⚠️ Breaking
 
