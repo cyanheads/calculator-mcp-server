@@ -11,6 +11,8 @@ import { calculateTool } from '@/mcp-server/tools/definitions/calculate.tool.js'
 import { initMathService, MathService } from '@/services/math/math-service.js';
 import { markdownText } from '../../../helpers/markdown.js';
 
+type ToolInput = Parameters<typeof runToolContract<typeof calculateTool>>[1];
+
 function parse(input: Record<string, unknown>) {
   return calculateTool.input.parse(input);
 }
@@ -21,6 +23,10 @@ function mockCtx() {
 
 function call(input: Record<string, unknown>) {
   return Promise.resolve(calculateTool.handler(parse(input), mockCtx()));
+}
+
+function runWire(input: Record<string, unknown>) {
+  return runToolContract(calculateTool, input as ToolInput);
 }
 
 /** A result's text blocks, read as a CommonMark client reads them. */
@@ -151,18 +157,31 @@ describe('calculate tool', () => {
     });
 
     it('ignores blank precision values from form-based clients', async () => {
-      const result = await call({ expression: '1 / 3', precision: '' });
-      expect(result.result).toBe('0.3333333333333333');
+      const result = await runWire({ expression: '1 / 3', precision: '' });
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toEqual({
+        result: '0.3333333333333333',
+        resultType: 'number',
+        expression: '1 / 3',
+        operation: 'evaluate',
+      });
+      const text = textOf(result);
+      expect(text).toContain('Result: 0.3333333333333333');
+      expect(text).toContain('Precision: full');
     });
 
     it('ignores blank variable values for non-derivative operations', async () => {
-      const result = await call({ expression: '2 + 2', operation: 'evaluate', variable: '' });
-      expect(result).toEqual({
+      const result = await runWire({ expression: '2 + 2', operation: 'evaluate', variable: '' });
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toEqual({
         result: '4',
         resultType: 'number',
         expression: '2 + 2',
         operation: 'evaluate',
       });
+      const text = textOf(result);
+      expect(text).toContain('Result: 4');
+      expect(text).toContain('Precision: full');
     });
 
     it('throws for 1/0 (Infinity)', () => {
@@ -293,13 +312,25 @@ describe('calculate tool', () => {
       ).toThrow("The 'variable' parameter is required");
     });
 
-    it('treats blank variable values as missing for derivative operations', () => {
-      expect(() =>
-        calculateTool.handler(
-          parse({ expression: 'x^2', operation: 'derivative', variable: '' }),
-          mockCtx(),
-        ),
-      ).toThrow("The 'variable' parameter is required");
+    it('treats blank variable values as missing for derivative operations', async () => {
+      const result = await runWire({
+        expression: 'x^2',
+        operation: 'derivative',
+        variable: '',
+      });
+      const hint = 'Pass the variable parameter (e.g., "x") when operation is "derivative".';
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.ValidationError,
+          message: expect.stringContaining("The 'variable' parameter is required"),
+          data: { reason: 'derivative_missing_variable', recovery: { hint } },
+        },
+      });
+      const text = textOf(result);
+      expect(text).toContain("The 'variable' parameter is required");
+      expect(text).toContain(hint);
+      expect(text).toContain('reason derivative_missing_variable');
     });
   });
 
@@ -382,8 +413,7 @@ describe('calculate tool', () => {
       expect(formatted).toHaveLength(1);
       const block = formatted?.[0];
       if (block?.type !== 'text') throw new Error('Expected a text block');
-      const literal = value.replace(/\r\n?/g, '\n');
-      const field = literal === '' ? '' : ` ${literal}`;
+      const field = value === '' ? '' : ` ${value}`;
       expect(markdownText(block.text)).toBe(
         `Expression:${field}\nOperation: evaluate\nResult:${field}\nType:${field}\nScope variables:${field}\nPrecision: full`,
       );
@@ -809,8 +839,6 @@ describe('calculate tool', () => {
 
 /** Date functions (#51) and integrate (#52) through the production rendering path. */
 describe('dates and integrals on both response surfaces', () => {
-  type ToolInput = Parameters<typeof runToolContract<typeof calculateTool>>[1];
-
   /** The recovery the tool's contract declares for a reason. */
   function declaredRecovery(reason: string): string {
     const entry = calculateTool.errors?.find((e) => e.reason === reason);

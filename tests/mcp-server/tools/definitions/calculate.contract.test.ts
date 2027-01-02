@@ -2,6 +2,7 @@
  * @fileoverview Calculator response parity through the framework's production rendering path.
  * @module tests/mcp-server/tools/definitions/calculate.contract
  */
+import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -13,6 +14,11 @@ import { markdownText } from '../../../helpers/markdown.js';
 beforeAll(() => initMathService(getServerConfig()));
 
 type ToolInput = Parameters<typeof runToolContract<typeof calculateTool>>[1];
+
+/** Execute wire-level argument payloads (including coercions, blanks, and invalid types). */
+function runWire(input: Record<string, unknown>) {
+  return runToolContract(calculateTool, input as ToolInput);
+}
 
 /** The text blocks of a result, joined. */
 function textOf(result: Awaited<ReturnType<typeof runToolContract>>): string {
@@ -565,6 +571,782 @@ describe('calculate response contract', () => {
       } finally {
         initMathService(getServerConfig());
       }
+    });
+  });
+
+  describe('wire-level input transformations and validation (#85)', () => {
+    it.each([
+      {
+        label: 'evaluate with precision: ""',
+        input: { expression: '1/3', precision: '' },
+        structured: {
+          result: '0.3333333333333333',
+          resultType: 'number',
+          expression: '1/3',
+          operation: 'evaluate',
+        },
+        precisionLine: 'Precision: full',
+      },
+      {
+        label: 'evaluate with precision: null',
+        input: { expression: '1/3', precision: null },
+        structured: {
+          result: '0.3333333333333333',
+          resultType: 'number',
+          expression: '1/3',
+          operation: 'evaluate',
+        },
+        precisionLine: 'Precision: full',
+      },
+      {
+        label: 'evaluate with precision omitted',
+        input: { expression: '1/3' },
+        structured: {
+          result: '0.3333333333333333',
+          resultType: 'number',
+          expression: '1/3',
+          operation: 'evaluate',
+        },
+        precisionLine: 'Precision: full',
+      },
+      {
+        label: 'simplify with precision: ""',
+        input: { expression: '2x + 3x', operation: 'simplify', precision: '' },
+        structured: {
+          result: '5 * x',
+          resultType: 'string',
+          expression: '2x + 3x',
+          operation: 'simplify',
+          unchanged: false,
+        },
+        precisionLine: null,
+      },
+      {
+        label: 'simplify with precision: null',
+        input: { expression: '2x + 3x', operation: 'simplify', precision: null },
+        structured: {
+          result: '5 * x',
+          resultType: 'string',
+          expression: '2x + 3x',
+          operation: 'simplify',
+          unchanged: false,
+        },
+        precisionLine: null,
+      },
+      {
+        label: 'simplify with precision omitted',
+        input: { expression: '2x + 3x', operation: 'simplify' },
+        structured: {
+          result: '5 * x',
+          resultType: 'string',
+          expression: '2x + 3x',
+          operation: 'simplify',
+          unchanged: false,
+        },
+        precisionLine: null,
+      },
+      {
+        label: 'derivative with precision: ""',
+        input: { expression: 'x^2', operation: 'derivative', variable: 'x', precision: '' },
+        structured: {
+          result: '2 * x',
+          resultType: 'string',
+          expression: 'x^2',
+          operation: 'derivative',
+        },
+        precisionLine: null,
+      },
+      {
+        label: 'derivative with precision: null',
+        input: { expression: 'x^2', operation: 'derivative', variable: 'x', precision: null },
+        structured: {
+          result: '2 * x',
+          resultType: 'string',
+          expression: 'x^2',
+          operation: 'derivative',
+        },
+        precisionLine: null,
+      },
+      {
+        label: 'derivative with precision omitted',
+        input: { expression: 'x^2', operation: 'derivative', variable: 'x' },
+        structured: {
+          result: '2 * x',
+          resultType: 'string',
+          expression: 'x^2',
+          operation: 'derivative',
+        },
+        precisionLine: null,
+      },
+      {
+        label: 'evaluate with variable: ""',
+        input: { expression: '2 + 2', variable: '' },
+        structured: {
+          result: '4',
+          resultType: 'number',
+          expression: '2 + 2',
+          operation: 'evaluate',
+        },
+        precisionLine: 'Precision: full',
+      },
+      {
+        label: 'evaluate with variable: null',
+        input: { expression: '2 + 2', variable: null },
+        structured: {
+          result: '4',
+          resultType: 'number',
+          expression: '2 + 2',
+          operation: 'evaluate',
+        },
+        precisionLine: 'Precision: full',
+      },
+      {
+        label: 'evaluate with variable omitted',
+        input: { expression: '2 + 2' },
+        structured: {
+          result: '4',
+          resultType: 'number',
+          expression: '2 + 2',
+          operation: 'evaluate',
+        },
+        precisionLine: 'Precision: full',
+      },
+      {
+        label: 'simplify with variable: ""',
+        input: { expression: '2x + 3x', operation: 'simplify', variable: '' },
+        structured: {
+          result: '5 * x',
+          resultType: 'string',
+          expression: '2x + 3x',
+          operation: 'simplify',
+          unchanged: false,
+        },
+        precisionLine: null,
+      },
+      {
+        label: 'simplify with variable: null',
+        input: { expression: '2x + 3x', operation: 'simplify', variable: null },
+        structured: {
+          result: '5 * x',
+          resultType: 'string',
+          expression: '2x + 3x',
+          operation: 'simplify',
+          unchanged: false,
+        },
+        precisionLine: null,
+      },
+      {
+        label: 'simplify with variable omitted',
+        input: { expression: '2x + 3x', operation: 'simplify' },
+        structured: {
+          result: '5 * x',
+          resultType: 'string',
+          expression: '2x + 3x',
+          operation: 'simplify',
+          unchanged: false,
+        },
+        precisionLine: null,
+      },
+    ])(
+      'accepts absent/blank/null optional fields on $label',
+      async ({ input, structured, precisionLine }) => {
+        const result = await runWire(input);
+        expect(result.isError).not.toBe(true);
+        expect(result.structuredContent).toEqual(structured);
+        expect(result.structuredContent).not.toHaveProperty('precisionUsed');
+        const text = textOf(result);
+        expect(text).toContain(`Result: ${structured.result}`);
+        if (precisionLine) {
+          expect(text).toContain(precisionLine);
+        } else {
+          expect(text).not.toContain('Precision:');
+        }
+      },
+    );
+
+    it.each([
+      {
+        label: 'variable: ""',
+        input: { expression: 'x^2', operation: 'derivative', variable: '' },
+      },
+      {
+        label: 'variable: null',
+        input: { expression: 'x^2', operation: 'derivative', variable: null },
+      },
+      { label: 'variable omitted', input: { expression: 'x^2', operation: 'derivative' } },
+    ])(
+      'fails derivative with derivative_missing_variable (-32007) for $label',
+      async ({ input }) => {
+        const hint = recoveryFor('derivative_missing_variable');
+        const result = await runWire(input);
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          error: {
+            code: JsonRpcErrorCode.ValidationError,
+            data: { reason: 'derivative_missing_variable', recovery: { hint } },
+          },
+        });
+        const text = textOf(result);
+        expect(text).toContain(hint);
+        expect(text).toContain('reason derivative_missing_variable');
+      },
+    );
+
+    it.each([
+      {
+        label: 'padded variable on derivative (" x ")',
+        input: { expression: 'x^2', operation: 'derivative', variable: ' x ' },
+        expected: '2 * x',
+      },
+      {
+        label: 'padded underscore variable on derivative (" _a1 ")',
+        input: { expression: '_a1^2', operation: 'derivative', variable: ' _a1 ' },
+        expected: '2 * _a1',
+      },
+      {
+        label: 'padded variable on evaluate (" x ")',
+        input: { expression: '2 + 2', variable: ' x ' },
+        expected: '4',
+      },
+      {
+        label: 'padded variable on simplify (" x ")',
+        input: { expression: '2x + 3x', operation: 'simplify', variable: ' x ' },
+        expected: '5 * x',
+      },
+    ])('trims $label via padded_string', async ({ input, expected }) => {
+      const result = await runWire(input);
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toMatchObject({ result: expected });
+      expect(textOf(result)).toContain(`Result: ${expected}`);
+    });
+
+    it.each([
+      {
+        label: 'operation case/padding (" EVALUATE ")',
+        input: { expression: '2 + 2', operation: ' EVALUATE ' },
+        structured: { result: '4', resultType: 'number', operation: 'evaluate' },
+      },
+      {
+        label: 'operation mixed case ("Simplify")',
+        input: { expression: '2x + 3x', operation: 'Simplify' },
+        structured: {
+          result: '5 * x',
+          resultType: 'string',
+          operation: 'simplify',
+          unchanged: false,
+        },
+      },
+      {
+        label: 'operation uppercase ("DERIVATIVE") with padded variable and blank precision',
+        input: { expression: 'x^2', operation: 'DERIVATIVE', variable: ' x ', precision: '' },
+        structured: { result: '2 * x', resultType: 'string', operation: 'derivative' },
+      },
+      {
+        label: 'operation blank ("") defaults to evaluate',
+        input: { expression: '2 + 2', operation: '' },
+        structured: { result: '4', resultType: 'number', operation: 'evaluate' },
+      },
+      {
+        label: 'operation null defaults to evaluate',
+        input: { expression: '2 + 2', operation: null },
+        structured: { result: '4', resultType: 'number', operation: 'evaluate' },
+      },
+      {
+        label: 'numericType lowercase ("fraction")',
+        input: { expression: '0.1 + 0.2', numericType: 'fraction' },
+        structured: { result: '3/10', resultType: 'Fraction', operation: 'evaluate' },
+      },
+      {
+        label: 'numericType uppercase/padded (" BIGNUMBER ")',
+        input: { expression: '2 + 2', numericType: ' BIGNUMBER ' },
+        structured: { result: '4', resultType: 'BigNumber', operation: 'evaluate' },
+      },
+      {
+        label: 'numericType blank ("") defaults to number',
+        input: { expression: '2 + 2', numericType: '' },
+        structured: { result: '4', resultType: 'number', operation: 'evaluate' },
+      },
+      {
+        label: 'numericType null defaults to number',
+        input: { expression: '2 + 2', numericType: null },
+        structured: { result: '4', resultType: 'number', operation: 'evaluate' },
+      },
+      {
+        label: 'scope blank ("") ignored',
+        input: { expression: '2 + 2', scope: '' },
+        structured: { result: '4', resultType: 'number', operation: 'evaluate' },
+      },
+      {
+        label: 'scope null ignored',
+        input: { expression: '2 + 2', scope: null },
+        structured: { result: '4', resultType: 'number', operation: 'evaluate' },
+      },
+      {
+        label: 'scope JSON-stringified object',
+        input: { expression: 'x + 1', scope: '{"x":5}' },
+        structured: { result: '6', resultType: 'number', operation: 'evaluate', scopeVars: ['x'] },
+      },
+      {
+        label: 'scope with numeric string value',
+        input: { expression: 'x + 1', scope: { x: '5' } },
+        structured: { result: '6', resultType: 'number', operation: 'evaluate', scopeVars: ['x'] },
+      },
+      {
+        label: 'expression sent as safe integer',
+        input: { expression: 42 },
+        structured: { result: '42', resultType: 'number', expression: '42', operation: 'evaluate' },
+      },
+      {
+        label: 'numeric precision: 6',
+        input: { expression: '1/3', precision: 6 },
+        structured: {
+          result: '0.333333',
+          resultType: 'number',
+          operation: 'evaluate',
+          precisionUsed: 6,
+        },
+      },
+    ])('preserves existing wire transformation: $label', async ({ input, structured }) => {
+      const result = await runWire(input);
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toMatchObject(structured);
+      expect(textOf(result)).toContain(`Result: ${structured.result}`);
+    });
+
+    it.each([
+      {
+        label: 'whitespace-only variable ("   ") on evaluate',
+        input: { expression: '2 + 2', variable: '   ' },
+        detail: 'Variable name must be alphanumeric',
+      },
+      {
+        label: 'whitespace-only variable ("   ") on derivative',
+        input: { expression: 'x^2', operation: 'derivative', variable: '   ' },
+        detail: 'Variable name must be alphanumeric',
+      },
+      {
+        label: 'whitespace-only variable ("   ") on simplify',
+        input: { expression: '2x + 3x', operation: 'simplify', variable: '   ' },
+        detail: 'Variable name must be alphanumeric',
+      },
+      {
+        label: 'leading-digit variable ("1x") on evaluate',
+        input: { expression: '2 + 2', variable: '1x' },
+        detail: 'Variable name must be alphanumeric',
+      },
+      {
+        label: 'leading-digit variable ("1x") on derivative',
+        input: { expression: 'x^2', operation: 'derivative', variable: '1x' },
+        detail: 'Variable name must be alphanumeric',
+      },
+    ])('rejects invalid variable ($label) with -32602', async ({ input, detail }) => {
+      const result = await runWire(input);
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.InvalidParams,
+          message: expect.stringContaining(detail),
+          data: { reason: 'invalid_arguments' },
+        },
+      });
+      const text = textOf(result);
+      expect(text).toContain(detail);
+      expect(text).toContain('reason invalid_arguments');
+    });
+
+    it.each([
+      {
+        label: 'precision: "6" on evaluate',
+        input: { expression: '1/3', precision: '6' },
+        structured: {
+          result: '0.333333',
+          resultType: 'number',
+          expression: '1/3',
+          operation: 'evaluate',
+          precisionUsed: 6,
+        },
+        precisionLine: 'Precision: 6',
+      },
+      {
+        label: 'padded precision: " 6 " on evaluate',
+        input: { expression: '1/3', precision: ' 6 ' },
+        structured: {
+          result: '0.333333',
+          resultType: 'number',
+          expression: '1/3',
+          operation: 'evaluate',
+          precisionUsed: 6,
+        },
+        precisionLine: 'Precision: 6',
+      },
+      {
+        label: 'lower bound precision: "1" on evaluate',
+        input: { expression: '1/3', precision: '1' },
+        structured: {
+          result: '0.3',
+          resultType: 'number',
+          expression: '1/3',
+          operation: 'evaluate',
+          precisionUsed: 1,
+        },
+        precisionLine: 'Precision: 1',
+      },
+      {
+        label: 'upper bound precision: "16" on evaluate',
+        input: { expression: '1/3', precision: '16' },
+        structured: {
+          result: '0.3333333333333333',
+          resultType: 'number',
+          expression: '1/3',
+          operation: 'evaluate',
+          precisionUsed: 16,
+        },
+        precisionLine: 'Precision: 16',
+      },
+      {
+        label: 'precision: "16" under BigNumber',
+        input: { expression: '10000!/9999!', numericType: 'BigNumber', precision: '16' },
+        structured: {
+          result: '10000',
+          resultType: 'BigNumber',
+          expression: '10000!/9999!',
+          operation: 'evaluate',
+          precisionUsed: 16,
+        },
+        precisionLine: 'Precision: 16',
+      },
+      {
+        label: 'precision: "6" under Fraction',
+        input: { expression: '1/3', numericType: 'Fraction', precision: '6' },
+        structured: {
+          result: '1/3',
+          resultType: 'Fraction',
+          expression: '1/3',
+          operation: 'evaluate',
+          precisionUsed: 6,
+        },
+        precisionLine: 'Precision: 6',
+      },
+      {
+        label: 'precision: "6" on simplify (precisionUsed omitted)',
+        input: { expression: '2x + 3x', operation: 'simplify', precision: '6' },
+        structured: {
+          result: '5 * x',
+          resultType: 'string',
+          expression: '2x + 3x',
+          operation: 'simplify',
+          unchanged: false,
+        },
+        precisionLine: null,
+      },
+      {
+        label: 'precision: "6" on derivative (precisionUsed omitted)',
+        input: { expression: 'x^2', operation: 'derivative', variable: 'x', precision: '6' },
+        structured: {
+          result: '2 * x',
+          resultType: 'string',
+          expression: 'x^2',
+          operation: 'derivative',
+        },
+        precisionLine: null,
+      },
+    ])(
+      'coerces numeric-string $label on both surfaces (#85)',
+      async ({ input, structured, precisionLine }) => {
+        const result = await runWire(input);
+        expect(result.isError).not.toBe(true);
+        expect(result.structuredContent).toEqual(structured);
+        const text = textOf(result);
+        expect(text).toContain(`Result: ${structured.result}`);
+        if (precisionLine) {
+          expect(text).toContain(precisionLine);
+        } else {
+          expect(result.structuredContent).not.toHaveProperty('precisionUsed');
+          expect(text).not.toContain('Precision:');
+        }
+      },
+    );
+
+    it.each([
+      {
+        label: 'non-numeric string "abc"',
+        precision: 'abc',
+        detail: 'expected number, received string',
+        hint: 'Send precision as a number, not a string.',
+      },
+      {
+        label: 'whitespace-only string "   "',
+        precision: '   ',
+        detail: 'expected number, received string',
+        hint: 'Send precision as a number, not a string.',
+      },
+      {
+        label: 'fractional string "6.5"',
+        precision: '6.5',
+        detail: 'expected number, received string',
+        hint: 'Send precision as a number, not a string.',
+      },
+      {
+        label: 'leading-zero string "06"',
+        precision: '06',
+        detail: 'expected number, received string',
+        hint: 'Send precision as a number, not a string.',
+      },
+      {
+        label: 'scientific-notation string "1e1"',
+        precision: '1e1',
+        detail: 'expected number, received string',
+        hint: 'Send precision as a number, not a string.',
+      },
+      {
+        label: 'plus-prefixed string "+6"',
+        precision: '+6',
+        detail: 'expected number, received string',
+        hint: 'Send precision as a number, not a string.',
+      },
+      {
+        label: 'trailing-zero float string "1.0"',
+        precision: '1.0',
+        detail: 'expected number, received string',
+        hint: 'Send precision as a number, not a string.',
+      },
+      {
+        label: 'negative-zero string "-0"',
+        precision: '-0',
+        detail: 'expected number, received string',
+        hint: 'Send precision as a number, not a string.',
+      },
+      {
+        label: 'boolean string "true"',
+        precision: 'true',
+        detail: 'expected number, received string',
+        hint: 'Send precision as a number, not a string.',
+      },
+      {
+        label: 'boolean true',
+        precision: true,
+        detail: 'expected number, received boolean',
+        hint: 'Send precision as a number, not a boolean.',
+      },
+      {
+        label: 'boolean false',
+        precision: false,
+        detail: 'expected number, received boolean',
+        hint: 'Send precision as a number, not a boolean.',
+      },
+      {
+        label: 'fractional number 6.5',
+        precision: 6.5,
+        detail: 'expected int, received number',
+        hint: 'Send precision as an integer, not a fractional number.',
+      },
+      {
+        label: 'below-min string "0"',
+        precision: '0',
+        detail: 'Too small: expected number to be >=1',
+        hint: undefined,
+      },
+      {
+        label: 'above-max string "17"',
+        precision: '17',
+        detail: 'Too big: expected number to be <=16',
+        hint: undefined,
+      },
+      {
+        label: 'negative string "-1"',
+        precision: '-1',
+        detail: 'Too small: expected number to be >=1',
+        hint: undefined,
+      },
+      {
+        label: 'below-min number 0',
+        precision: 0,
+        detail: 'Too small: expected number to be >=1',
+        hint: undefined,
+      },
+      {
+        label: 'above-max number 17',
+        precision: 17,
+        detail: 'Too big: expected number to be <=16',
+        hint: undefined,
+      },
+    ])(
+      'rejects invalid precision ($label) with -32602 and expected diagnostics',
+      async ({ precision, detail, hint }) => {
+        const result = await runWire({ expression: '1/3', precision });
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          error: {
+            code: JsonRpcErrorCode.InvalidParams,
+            message: expect.stringContaining(detail),
+            data: {
+              reason: 'invalid_arguments',
+              ...(hint ? { recovery: { hint } } : {}),
+            },
+          },
+        });
+        const text = textOf(result);
+        expect(text).toContain(detail);
+        expect(text).toContain('reason invalid_arguments');
+        if (hint) {
+          expect(text).toContain(hint);
+        }
+      },
+    );
+
+    it.each([
+      { label: 'evaluate', input: { expression: '2 + 2', variable: 1 } },
+      { label: 'derivative', input: { expression: 'x^2', operation: 'derivative', variable: 1 } },
+    ])(
+      'rejects non-string variable: 1 on $label with -32602 and recovery hint',
+      async ({ input }) => {
+        const hint = 'Send variable as a string, not a number.';
+        const result = await runWire(input);
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          error: {
+            code: JsonRpcErrorCode.InvalidParams,
+            message: expect.stringContaining('expected string, received number'),
+            data: { reason: 'invalid_arguments', recovery: { hint } },
+          },
+        });
+        const text = textOf(result);
+        expect(text).toContain('expected string, received number');
+        expect(text).toContain(hint);
+        expect(text).toContain('reason invalid_arguments');
+      },
+    );
+
+    it.each([
+      {
+        label: 'precision: "6" + numericType: "bignumber" + operation: " EVALUATE " + variable: ""',
+        input: {
+          expression: '1/3',
+          precision: '6',
+          numericType: 'bignumber',
+          operation: ' EVALUATE ',
+          variable: '',
+        },
+        structured: {
+          result: '0.333333',
+          resultType: 'BigNumber',
+          expression: '1/3',
+          operation: 'evaluate',
+          precisionUsed: 6,
+        },
+        expectedLines: ['Result: 0.333333', 'Type: BigNumber', 'Precision: 6'],
+      },
+      {
+        label: 'precision: "6" + stringified scope',
+        input: { expression: '1/3', precision: '6', scope: '{"a":1}' },
+        structured: {
+          result: '0.333333',
+          resultType: 'number',
+          expression: '1/3',
+          operation: 'evaluate',
+          scopeVars: ['a'],
+          precisionUsed: 6,
+        },
+        expectedLines: ['Result: 0.333333', 'Scope variables: a', 'Precision: 6'],
+      },
+      {
+        label: 'precision: "6" + numericType: "fraction" + variable: ""',
+        input: { expression: '1/3', precision: '6', numericType: 'fraction', variable: '' },
+        structured: {
+          result: '1/3',
+          resultType: 'Fraction',
+          expression: '1/3',
+          operation: 'evaluate',
+          precisionUsed: 6,
+        },
+        expectedLines: ['Result: 1/3', 'Type: Fraction', 'Precision: 6'],
+      },
+      {
+        label:
+          'padded precision + string scope value + padded operation + uppercase numericType + null variable',
+        input: {
+          expression: 'a / 3',
+          precision: ' 4 ',
+          scope: { a: '1' },
+          operation: ' evaluate ',
+          numericType: 'NUMBER',
+          variable: null,
+        },
+        structured: {
+          result: '0.3333',
+          resultType: 'number',
+          expression: 'a / 3',
+          operation: 'evaluate',
+          scopeVars: ['a'],
+          precisionUsed: 4,
+        },
+        expectedLines: ['Result: 0.3333', 'Scope variables: a', 'Precision: 4'],
+      },
+      {
+        label: 'uppercase DERIVATIVE + padded variable + string precision',
+        input: { expression: 'x^3', operation: 'DERIVATIVE', variable: ' x ', precision: '6' },
+        structured: {
+          result: '3 * x ^ 2',
+          resultType: 'string',
+          expression: 'x^3',
+          operation: 'derivative',
+        },
+        expectedLines: ['Result: 3 * x ^ 2'],
+      },
+      {
+        label: 'padded Simplify + blank variable + string precision + blank numericType',
+        input: {
+          expression: '2x + 3x',
+          operation: ' Simplify ',
+          variable: '',
+          precision: '6',
+          numericType: '',
+        },
+        structured: {
+          result: '5 * x',
+          resultType: 'string',
+          expression: '2x + 3x',
+          operation: 'simplify',
+          unchanged: false,
+        },
+        expectedLines: ['Result: 5 * x'],
+      },
+    ])(
+      'combines repaired fields together: $label',
+      async ({ input, structured, expectedLines }) => {
+        const result = await runWire(input);
+        expect(result.isError).not.toBe(true);
+        expect(result.structuredContent).toEqual(structured);
+        const text = textOf(result);
+        for (const line of expectedLines) {
+          expect(text).toContain(line);
+        }
+      },
+    );
+
+    it('advertises plain integer precision and plain pattern string variable in JSON Schema', () => {
+      const schema = z.toJSONSchema(calculateTool.input) as {
+        properties: Record<string, Record<string, unknown>>;
+      };
+      expect(schema.properties.precision).toMatchObject({
+        type: 'integer',
+        minimum: 1,
+        maximum: 16,
+      });
+      expect(schema.properties.precision).not.toHaveProperty('anyOf');
+      expect(String(schema.properties.precision?.description ?? '')).not.toContain(
+        'Empty string is treated as omitted.',
+      );
+
+      expect(schema.properties.variable).toMatchObject({
+        type: 'string',
+        maxLength: 50,
+        pattern: '^[a-zA-Z_][a-zA-Z0-9_]*$',
+      });
+      expect(schema.properties.variable).not.toHaveProperty('anyOf');
+      expect(String(schema.properties.variable?.description ?? '')).not.toContain(
+        'Empty string is treated as omitted.',
+      );
     });
   });
 });

@@ -41,20 +41,12 @@ export const calculateTool = tool('calculate', {
         'Operation to perform. "evaluate" computes a numeric result (default). "simplify" reduces an algebraic expression symbolically (e.g., "2x + 3x" -> "5 * x"). Supports algebraic and trigonometric identities. When the simplifier cannot reduce the expression further (e.g. rational expressions requiring polynomial factoring), the result is returned unchanged and unchanged: true is set in the output. "derivative" computes the symbolic derivative (requires the variable parameter).',
       ),
     variable: z
-      .union([
-        z.literal('').describe('Empty string — treated as omitted.'),
-        z
-          .string()
-          .max(50)
-          .regex(
-            /^[a-zA-Z_][a-zA-Z0-9_]*$/,
-            'Variable name must be alphanumeric (a-z, A-Z, 0-9, _).',
-          )
-          .describe('Variable identifier (alphanumeric and underscores, max 50 chars).'),
-      ])
+      .string()
+      .max(50)
+      .regex(/^[a-zA-Z_][a-zA-Z0-9_]*$/, 'Variable name must be alphanumeric (a-z, A-Z, 0-9, _).')
       .optional()
       .describe(
-        'Variable to differentiate with respect to. Required when operation is "derivative". Empty string is treated as omitted. Example: "x".',
+        'Variable to differentiate with respect to. Required when operation is "derivative". Example: "x".',
       ),
     scope: z
       .record(z.string(), z.number())
@@ -63,13 +55,13 @@ export const calculateTool = tool('calculate', {
         'Variable assignments for evaluate; simplify and derivative ignore them. Example: { "x": 5, "y": 3 } makes "x + y" evaluate to 8. Values take the selected numericType: "BigNumber" reads each value from its shortest decimal form ({ "x": 1e16, "y": 1 } makes "(x + y) - x" return 1), and "Fraction" reads it as the matching decimal literal (0.1 reads as 1/10). JSON rounds a number past about 17 significant digits before it arrives; write a longer number in the expression instead.',
       ),
     precision: z
-      .union([
-        z.literal('').describe('Empty string — treated as omitted.'),
-        z.number().int().min(1).max(16).describe('Significant digits (integer, 1–16).'),
-      ])
+      .number()
+      .int()
+      .min(1)
+      .max(16)
       .optional()
       .describe(
-        'Significant digits (1–16) for numeric results. Omit for full precision. Empty string is treated as omitted. Fraction results always print exactly, and symbolic operations (simplify, derivative) ignore it.',
+        'Significant digits (1–16) for numeric results. Omit for full precision. Fraction results always print exactly, and symbolic operations (simplify, derivative) ignore it.',
       ),
     numericType: z
       .enum(['number', 'BigNumber', 'Fraction'])
@@ -225,10 +217,7 @@ export const calculateTool = tool('calculate', {
 
   handler(input, ctx) {
     const math = getMathService();
-    const { expression, operation, scope } = input;
-    const variable = input.variable || undefined;
-    const precision = typeof input.precision === 'number' ? input.precision : undefined;
-    const numericType = input.numericType;
+    const { expression, operation, scope, variable, precision, numericType } = input;
 
     switch (operation) {
       case 'evaluate':
