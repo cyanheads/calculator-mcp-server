@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.10.1](changelog/0.10.x/0.10.1.md) — 2027-01-01
+
+Fixes extreme-scale and rank-deficient pinv, Fraction and tagged-matrix logical operators, and numeric-string precision coercion, and updates to @cyanheads/mcp-ts-core 0.13.29 and Bun 1.5.0.
+
 ## [0.10.0](changelog/0.10.x/0.10.0.md) — 2026-12-26 · ⚠️ Breaking
 
 Fraction mode now rejects more rounded intermediate results before floor or ceil can use them.
