@@ -5,14 +5,22 @@
  */
 
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { all, create } from 'mathjs';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { getServerConfig } from '@/config/server-config.js';
 import { calculateTool } from '@/mcp-server/tools/definitions/calculate.tool.js';
-import { initMathService } from '@/services/math/math-service.js';
+import { clearEvaluationDeadline } from '@/services/math/evaluation-deadline.js';
+import { initMathService, MathService } from '@/services/math/math-service.js';
+import { numericPinv } from '@/services/math/numeric-pinv.js';
 import { evaluate, failure, type NumericType, textOf } from '../../helpers/evaluate.js';
 
 beforeAll(() => {
   initMathService(getServerConfig());
+});
+
+afterEach(() => {
+  clearEvaluationDeadline();
+  vi.restoreAllMocks();
 });
 
 /**
@@ -25,18 +33,19 @@ function assertPenroseAxioms(
   tol: number,
 ): void {
   const rel = (expr: string) => Number(evaluate(expr, numericType).result);
-  const aNorm = rel(`max(abs(${aExpr}))`);
-  const pExpr = `pinv(${aExpr})`;
+  const aWrapped = `(${aExpr})`;
+  const aNorm = rel(`max(abs(${aWrapped}))`);
+  const pExpr = `pinv(${aWrapped})`;
   const pNorm = rel(`max(abs(${pExpr}))`);
 
   // 1. A * A+ * A ≈ A
-  const r1 = rel(`max(abs(${aExpr} * ${pExpr} * ${aExpr} - ${aExpr}))`) / (aNorm || 1);
+  const r1 = rel(`max(abs(${aWrapped} * ${pExpr} * ${aWrapped} - ${aWrapped}))`) / (aNorm || 1);
   // 2. A+ * A * A+ ≈ A+
-  const r2 = rel(`max(abs(${pExpr} * ${aExpr} * ${pExpr} - ${pExpr}))`) / (pNorm || 1);
+  const r2 = rel(`max(abs(${pExpr} * ${aWrapped} * ${pExpr} - ${pExpr}))`) / (pNorm || 1);
   // 3. (A * A+)^H ≈ A * A+
-  const r3 = rel(`max(abs(ctranspose(${aExpr} * ${pExpr}) - ${aExpr} * ${pExpr}))`);
+  const r3 = rel(`max(abs(ctranspose(${aWrapped} * ${pExpr}) - ${aWrapped} * ${pExpr}))`);
   // 4. (A+ * A)^H ≈ A+ * A
-  const r4 = rel(`max(abs(ctranspose(${pExpr} * ${aExpr}) - ${pExpr} * ${aExpr}))`);
+  const r4 = rel(`max(abs(ctranspose(${pExpr} * ${aWrapped}) - ${pExpr} * ${aWrapped}))`);
 
   expect(r1, `${numericType} axiom 1 for ${aExpr}`).toBeLessThanOrEqual(tol);
   expect(r2, `${numericType} axiom 2 for ${aExpr}`).toBeLessThanOrEqual(tol);
@@ -136,6 +145,51 @@ describe('pinv characterization (pre-existing working behavior)', () => {
     );
     assertPenroseAxioms('[1e-14, 1; 1, 1]', 'number', 1e-12);
     assertPenroseAxioms('[1e-14, 1; 1, 1]', 'BigNumber', 1e-60);
+  });
+
+  it('preserves cross-scaled full-rank matrices, opposing-sign rank-2, and well-scaled tall inputs', () => {
+    // Cross-scaled full-rank matrices where diagonal and off-diagonal products do not cancel.
+    assertPinvClose('[1e16, 1; 1, 2e-16]', '[2e-16, -1; -1, 1e16]', 'number', 1e-14);
+    assertPinvClose('[1e16, 1; 1, 2e-16]', '[2e-16, -1; -1, 1e16]', 'BigNumber', 1e-60);
+    assertPinvClose(
+      '[1e16, 1, 0; 1, 2e-16, 0; 0, 0, 1]',
+      '[2e-16, -1, 0; -1, 1e16, 0; 0, 0, 1]',
+      'number',
+      1e-14,
+    );
+    // Coupled 3×3 cross-scaled full-rank (cannot decouple because (1,3)=1 links the blocks).
+    assertPinvClose(
+      '[1e16, 1, 1; 1, 2e-16, 0; 0, 0, 1]',
+      '[2e-16, -1, -2e-16; -1, 1e16, 1; 0, 0, 1]',
+      'number',
+      1e-14,
+    );
+    expect(
+      Number(
+        evaluate('abs(pinv([1e16, 1, 1; 1, 2e-16, 0; 0, 0, 1])[1, 1] / 2e-16 - 1)', 'number')
+          .result,
+      ),
+    ).toBeLessThan(1e-14);
+    assertPinvClose('[1e20, 1; 1, 2e-20]', '[2e-20, -1; -1, 1e20]', 'number', 1e-14);
+    assertPinvClose('[1e80, 1; 1, 2e-80]', '[2e-80, -1; -1, 1e80]', 'BigNumber', 1e-60);
+
+    // Opposing-sign rank-2 cancellation in number mode stays exact via extended-precision retry.
+    expect(evaluate('round(pinv([1e16,1e16;1e16,1;1e16,-1])[1,1] * 1e48)', 'number').result).toBe(
+      '1',
+    );
+    // Near-collinear rank-2 in number mode falls back from Cauchy–Binet to extended precision.
+    expect(
+      Number(evaluate('abs(pinv([1e12, 1e12 + 1; 1, 1; 2, 2])[1, 1] - (-1))', 'number').result),
+    ).toBeLessThan(1e-12);
+    // Zero-padded near-singular 2×2 stays full rank after zero-row stripping.
+    expect(evaluate('pinv([1, 1; 1, 1 + 1e-14; 0, 0])', 'number').result).toContain(
+      '10007999171934',
+    );
+
+    // Well-scaled tall m × 2 matrix stays accurate (and linear-time).
+    const tall =
+      'concat(reshape(mod(1:500, 7) + 1, [500, 1]), reshape(mod(1:500, 11) + 1, [500, 1]), 2)';
+    assertPenroseAxioms(tall, 'number', 1e-12);
   });
 
   it('preserves Fraction matrices passed explicitly in number mode', () => {
@@ -533,5 +587,512 @@ describe('pinv fixes for #70 (non-leading pivots, singular square, noisy rank, s
       },
     });
     expect(textOf(errRes)).toContain('Matrix must be two dimensional');
+  });
+});
+
+describe('pinv fixes for #84 (rank-deficient decimals, projectors, covariances)', () => {
+  const dependent = '[6.1,2.5,8.6;0.3,3.4,3.7;0.2,9.3,9.5;2,7.2,9.2]';
+
+  it('matches exact Fraction on dependent decimal columns across shapes and storage types', async () => {
+    const expectedVec = '[-5822690/53966267; 14065000/53966267; 8242310/53966267]';
+    const err = Number(
+      evaluate(`max(abs(pinv(${dependent}) * [1;2;3;4] - ${expectedVec}))`, 'number').result,
+    );
+    expect(err).toBeLessThan(1e-12);
+    assertPenroseAxioms(dependent, 'number', 1e-12);
+
+    // Wide (transposed), sparse, Array, and complex scaled forms
+    assertPenroseAxioms(`transpose(${dependent})`, 'number', 1e-12);
+    expect(
+      Number(evaluate(`max(abs(pinv(transpose(${dependent}))))`, 'number').result),
+    ).toBeLessThan(1);
+    expect(evaluate(`typeOf(pinv(sparse(${dependent})))`, 'number').result).toBe('"SparseMatrix"');
+    expect(Number(evaluate(`max(abs(pinv(sparse(${dependent}))))`, 'number').result)).toBeLessThan(
+      1,
+    );
+    expect(evaluate(`typeOf(pinv(${dependent}.toArray()))`, 'number').result).toBe('"Array"');
+    expect(
+      Number(
+        evaluate(`max(abs(pinv(${dependent}.toArray()) * [1;2;3;4] - ${expectedVec}))`, 'number')
+          .result,
+      ),
+    ).toBeLessThan(1e-12);
+    assertPenroseAxioms(
+      `[6.1i,2.5i,8.6i;0.3i,3.4i,3.7i;0.2i,9.3i,9.5i;2i,7.2i,9.2i]`,
+      'number',
+      1e-12,
+    );
+
+    const response = await runToolContract(calculateTool, {
+      expression: `pinv(${dependent}) * [1;2;3;4]`,
+      numericType: 'number',
+      precision: 6,
+    });
+    expect(response.isError).not.toBe(true);
+    expect(response.structuredContent).toMatchObject({
+      result: '[[-0.107895], [0.260626], [0.152731]]',
+      resultType: 'DenseMatrix',
+    });
+    expect(textOf(response)).toContain('Result: [[-0.107895], [0.260626], [0.152731]]');
+  });
+
+  it('keeps real, BigNumber, Complex, and zero-padded projectors rank-deficient', async () => {
+    // 2×2 real projector and its zero-padded tall/wide forms
+    assertPinvClose(
+      'identity(2) - [9;2]*[[9,2]]/85',
+      '[4/85, -18/85; -18/85, 81/85]',
+      'number',
+      1e-13,
+    );
+    assertPinvClose(
+      '[1-81/85,-18/85;-18/85,1-4/85;0,0]',
+      '[4/85, -18/85, 0; -18/85, 81/85, 0]',
+      'number',
+      1e-13,
+    );
+    assertPinvClose(
+      '[1-81/85,-18/85,0;-18/85,1-4/85,0]',
+      '[4/85, -18/85; -18/85, 81/85; 0, 0]',
+      'number',
+      1e-13,
+    );
+
+    // 3×3 real projector
+    assertPinvClose(
+      'identity(3) - [1;1;10]*[[1,1,10]]/102',
+      '[101/102, -1/102, -5/51; -1/102, 101/102, -5/51; -5/51, -5/51, 1/51]',
+      'number',
+      1e-13,
+    );
+
+    // 2×2 BigNumber projectors
+    assertPinvClose(
+      'identity(2) - [1;13]*[[1,13]]/170',
+      '[169/170, -13/170; -13/170, 1/170]',
+      'BigNumber',
+      1e-60,
+    );
+    assertPinvClose(
+      'identity(2) - [1;14]*[[1,14]]/197',
+      '[196/197, -14/197; -14/197, 1/197]',
+      'BigNumber',
+      1e-60,
+    );
+
+    // 2×2 Complex projectors
+    assertPinvClose(
+      'identity(2) - [1+i;8]*[[1-i,8]]/66',
+      'identity(2) - [1+i;8]*[[1-i,8]]/66',
+      'number',
+      1e-13,
+    );
+    assertPinvClose(
+      'identity(2) - [9+i;2]*[[9-i,2]]/86',
+      'identity(2) - [9+i;2]*[[9-i,2]]/86',
+      'number',
+      1e-13,
+    );
+    assertPinvClose(
+      'identity(2) - [1+i;12]*[[1-i,12]]/146',
+      'identity(2) - [1+i;12]*[[1-i,12]]/146',
+      'number',
+      1e-13,
+    );
+
+    const numProj = await runToolContract(calculateTool, {
+      expression: 'pinv(identity(2) - [9;2]*[[9,2]]/85)',
+      numericType: 'number',
+      precision: 6,
+    });
+    expect(numProj.structuredContent).toMatchObject({
+      result: '[[0.0470588, -0.211765], [-0.211765, 0.952941]]',
+      resultType: 'DenseMatrix',
+    });
+    expect(textOf(numProj)).toContain('Result: [[0.0470588, -0.211765], [-0.211765, 0.952941]]');
+
+    const bigProj = await runToolContract(calculateTool, {
+      expression: 'pinv(identity(2) - [1;13]*[[1,13]]/170)',
+      numericType: 'BigNumber',
+      precision: 6,
+    });
+    expect(bigProj.structuredContent).toMatchObject({
+      result: '[[0.994118, -0.0764706], [-0.0764706, 0.00588235]]',
+      resultType: 'DenseMatrix',
+    });
+    expect(textOf(bigProj)).toContain('Result: [[0.994118, -0.0764706], [-0.0764706, 0.00588235]]');
+  });
+
+  it('keeps centered covariance matrices X_c^T X_c rank-deficient', () => {
+    const x = '[-4,-3.6,-4.3;7.5,5.7,-4.1;3.2,-2.6,-8.6]';
+    const cov = `transpose(${x} - ones(3,3)*${x}/3) * (${x} - ones(3,3)*${x}/3)`;
+    const expected =
+      '[6487372407950/441755234943867, -2312297531650/441755234943867, -6822941191150/441755234943867; -2312297531650/441755234943867, 6060329868950/441755234943867, 7236592586150/441755234943867; -6822941191150/441755234943867, 7236592586150/441755234943867, 11584641240200/441755234943867]';
+    assertPinvClose(cov, expected, 'number', 1e-12);
+    assertPenroseAxioms(cov, 'number', 1e-12);
+  });
+});
+
+describe('pinv fixes for #81 (extreme-exponent BigNumber decoupling and rank-2 Cauchy–Binet)', () => {
+  it.each([
+    ['[S,S;S,1;0,0]', 1, 1],
+    ['[0,0;S,S;S,1]', 1, 2],
+    ['[S,S;0,0;S,1]', 1, 1],
+    ['[S,S,0;S,1,0]', 1, 1],
+    ['[0,S,S;0,S,1]', 2, 1],
+    ['[S,0,S;S,0,1]', 1, 1],
+    ['[S,S,0;S,1,0;0,0,0]', 1, 1],
+    ['transpose([S,S;S,1;0,0])', 1, 1],
+    ['sparse([S,S;S,1;0,0])', 1, 1],
+    ['[S,S;S,1;0,0].toArray()', 1, 1],
+  ])(
+    'preserves 64-digit accuracy for zero-padded %s at S = 1e1000 and 1e10000',
+    (shape, row, col) => {
+      for (const [scale, expected] of [
+        ['1e1000', '-1e-2000'],
+        ['1e10000', '-1e-20000'],
+      ] as const) {
+        const expr = `pinv(${shape.replaceAll('S', scale)})[${row},${col}]`;
+        expect(evaluate(expr, 'BigNumber').result).toBe(expected);
+        expect(
+          Number(evaluate(`abs(1 - (${expr}) * (-${scale}^2))`, 'BigNumber').result),
+        ).toBeLessThan(1e-60);
+      }
+      expect(evaluate('config().precision', 'BigNumber').result).toBe('64');
+    },
+  );
+
+  it('decouples block-diagonal embeddings at S = 1e1000 without raising precision', async () => {
+    expect(evaluate('pinv([1e1000,1e1000,0;1e1000,1,0;0,0,1])[1,1]', 'BigNumber').result).toBe(
+      '-1e-2000',
+    );
+    expect(evaluate('pinv([1e1000,1e1000,0;1e1000,1,0;0,0,1])[3,3]', 'BigNumber').result).toBe('1');
+    expect(
+      evaluate('pinv([1e1000,1e1000,0;1e1000,1,0;0,0,1e-1000])[1,1]', 'BigNumber').result,
+    ).toBe('-1e-2000');
+    expect(
+      evaluate('pinv([1e1000,1e1000,0;1e1000,1,0;0,0,1e-1000])[3,3]', 'BigNumber').result,
+    ).toBe('1e+1000');
+    // Permuted block order and two nontrivial blocks
+    expect(evaluate('pinv([1,0,0;0,1e1000,1e1000;0,1e1000,1])[2,2]', 'BigNumber').result).toBe(
+      '-1e-2000',
+    );
+    expect(
+      evaluate('pinv([1e1000,1e1000,0,0;1e1000,1,0,0;0,0,1,2;0,0,3,4])[1,1]', 'BigNumber').result,
+    ).toBe('-1e-2000');
+    expect(
+      evaluate('pinv([1e1000,1e1000,0,0;1e1000,1,0,0;0,0,1,2;0,0,3,4])[3,3]', 'BigNumber').result,
+    ).toBe('-2');
+    expect(evaluate('config().precision', 'BigNumber').result).toBe('64');
+
+    const response = await runToolContract(calculateTool, {
+      expression: 'pinv([1e1000,1e1000;1e1000,1;0,0])[1,1]',
+      numericType: 'BigNumber',
+    });
+    expect(response.isError).not.toBe(true);
+    expect(response.structuredContent).toMatchObject({
+      result: '-1e-2000',
+      resultType: 'BigNumber',
+    });
+    expect(textOf(response)).toContain('Result: -1e-2000');
+  });
+
+  it.each<[string, string, string]>([
+    ['[S,S;S,1;S,1]', '-1e-2000', '-1e-20000'],
+    ['[S,S,S;S,1,1]', '-1e-2000', '-1e-20000'],
+    ['[S,S,S;S,1,1;S,1,1]', '-1e-2000', '-1e-20000'],
+    ['[S,S;S,1;2*S,2]', '-1e-2000', '-1e-20000'],
+    ['[S,S,2*S;S,1,2]', '-1e-2000', '-1e-20000'],
+    ['[S,S;S,1;2*S,2*S]', '-2e-2001', '-2e-20001'],
+    ['[S,S,S;S,1,1;S,2,2]', '-1.5e-2000', '-1.5e-20000'],
+    ['[S,S,13*S;S,1,13;S,7,91]', '-4e-2000', '-4e-20000'],
+  ])('recovers small rank-2 entry of %s at S = 1e1000 and 1e10000', (shape, exp1000, exp10000) => {
+    for (const [scale, expected] of [
+      ['1e1000', exp1000],
+      ['1e10000', exp10000],
+    ] as const) {
+      const expr = `pinv(${shape.replaceAll('S', scale)})[1,1]`;
+      expect(evaluate(expr, 'BigNumber').result).toBe(expected);
+      expect(
+        Number(evaluate(`abs(1 - (${expr}) / (${expected}))`, 'BigNumber').result),
+      ).toBeLessThan(1e-60);
+    }
+    expect(evaluate('config().precision', 'BigNumber').result).toBe('64');
+  });
+
+  it('recovers scaled-row/column rank-2 entries in number and Complex modes at S = 1e16', async () => {
+    for (const expr of [
+      'pinv([1e16,1e16;1e16,1;2e16,2])[1,1]',
+      'pinv([1e16,1e16,2e16;1e16,1,2])[1,1]',
+    ]) {
+      const response = await runToolContract(calculateTool, {
+        expression: expr,
+        numericType: 'number',
+        precision: 12,
+      });
+      expect(response.structuredContent).toMatchObject({ result: '-1e-32', resultType: 'number' });
+      expect(textOf(response)).toContain('Result: -1e-32');
+    }
+    const complexRes = await runToolContract(calculateTool, {
+      expression: 'pinv([1e16*i,1e16;1e16,-i;2e16,-2i])[1,1]',
+      numericType: 'number',
+      precision: 12,
+    });
+    expect(complexRes.structuredContent).toMatchObject({
+      result: '1e-32i',
+      resultType: 'Complex',
+    });
+    expect(textOf(complexRes)).toContain('Result: 1e-32i');
+  });
+
+  it('enforces the evaluation deadline inside Cauchy–Binet loops', () => {
+    const shortService = new MathService({
+      maxExpressionLength: 4_000,
+      evaluationTimeoutMs: 5_000,
+      maxResultLength: 100_000,
+    });
+    let calls = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => {
+      calls += 1;
+      // Past pinv2DBlocks + pinv2DField (~69 checks) so timeout trips inside pinvMby2Field (20 checks).
+      return calls < 75 ? 1_000 : 10_000;
+    });
+    expect(
+      failure(
+        'pinv(concat([[1e1000, 1e1000]], concat(ones(19, 1) * 1e1000, ones(19, 1), 2), 1))[1,1]',
+        'BigNumber',
+        shortService,
+      ).reason,
+    ).toBe('evaluation_timeout');
+    expect(calls).toBe(75);
+  });
+});
+
+describe('pinv Householder QR-noise precision retry (coupled rank-3)', () => {
+  it('retries and recovers small entries drowned by L or U^H Householder QR noise', async () => {
+    // Tall 4×3 coupled rank-3 (L goes through Householder QR)
+    const numTall = await runToolContract(calculateTool, {
+      expression: 'pinv([1e16,1e16,0;1e16,1,1;2e16,2,2;0,1,1e16])[1,1]',
+      numericType: 'number',
+      precision: 12,
+    });
+    expect(numTall.structuredContent).toMatchObject({ result: '-1e-32', resultType: 'number' });
+    expect(textOf(numTall)).toContain('Result: -1e-32');
+
+    const bigTall = await runToolContract(calculateTool, {
+      expression: 'pinv([1e80,1e80,0;1e80,1,1;2e80,2,2;0,1,1e80])[1,1]',
+      numericType: 'BigNumber',
+      precision: 12,
+    });
+    expect(bigTall.structuredContent).toMatchObject({
+      result: '-1e-160',
+      resultType: 'BigNumber',
+    });
+    expect(textOf(bigTall)).toContain('Result: -1e-160');
+
+    // Wide 3×4 coupled rank-3 (U^H goes through Householder QR)
+    expect(
+      Number(
+        evaluate(
+          'abs(1 - pinv(transpose([1e16,1e16,0;1e16,1,1;2e16,2,2;0,1,1e16]))[1,1] / -1e-32)',
+          'number',
+        ).result,
+      ),
+    ).toBeLessThan(1e-12);
+    expect(
+      Number(
+        evaluate(
+          'abs(1 - pinv(transpose([1e80,1e80,0;1e80,1,1;2e80,2,2;0,1,1e80]))[1,1] / -1e-160)',
+          'BigNumber',
+        ).result,
+      ),
+    ).toBeLessThan(1e-60);
+
+    // Complex coupled rank-3
+    const cpxTall = await runToolContract(calculateTool, {
+      expression: 'pinv([1e16*i,1e16,0;1e16,-i,1;2e16,-2i,2;0,1,1e16])[1,1]',
+      numericType: 'number',
+      precision: 12,
+    });
+    expect(cpxTall.structuredContent).toMatchObject({ result: '1e-32i', resultType: 'Complex' });
+    expect(textOf(cpxTall)).toContain('Result: 1e-32i');
+  });
+
+  it.each([
+    ['number', 5000, 1e-12],
+    ['BigNumber', 1200, 1e-60],
+  ] as const)(
+    'does not trigger wide-precision retry on well-scaled tall OLS matrices (%s, n=%i)',
+    (numericType, n, tol) => {
+      if (!all) throw new Error('mathjs factories unavailable');
+      const math = create(all, { number: numericType });
+      math.import([numericPinv()], { override: true });
+      const bigNumberCtor = (
+        math as unknown as {
+          BigNumber: { clone: (config: { precision: number }) => unknown };
+        }
+      ).BigNumber;
+      const cloneSpy = vi.spyOn(bigNumberCtor, 'clone');
+
+      // Exact closed forms: -6 / (n(n+1)) and -(8n + 14) / (n(n+1)); n > 1000 arms the retry path.
+      const cases = [
+        {
+          expr: `pinv(transpose([1:${n}, ones(${n})]))[1,1]`,
+          expected: `-6 / (${n} * ${n + 1})`,
+        },
+        {
+          expr: `pinv(transpose([1:${n}, (1:${n}) + 0.5]))[1,1]`,
+          expected: `-${8 * n + 14} / (${n} * ${n + 1})`,
+        },
+      ] as const;
+
+      for (const { expr, expected } of cases) {
+        cloneSpy.mockClear();
+        const got = math.evaluate(expr);
+        expect(cloneSpy, `${numericType} spurious retry on ${expr}`).not.toHaveBeenCalled();
+
+        const directErr = Number(math.evaluate(`abs(got / (${expected}) - 1)`, { got }));
+        expect(directErr, `${numericType} direct accuracy on ${expr}`).toBeLessThan(tol);
+      }
+
+      // Service-level wiring check on the first tall OLS case.
+      const first = cases[0];
+      const relErr = Number(
+        evaluate(`abs((${first.expr}) / (${first.expected}) - 1)`, numericType).result,
+      );
+      expect(relErr, `${numericType} service accuracy on ${first.expr}`).toBeLessThan(tol);
+
+      // Control: genuine QR-noise drowning still triggers the wide-precision retry.
+      cloneSpy.mockClear();
+      const scale = numericType === 'number' ? '1e16' : '1e80';
+      math.evaluate(`pinv([${scale},${scale},0;${scale},1,1;2*${scale},2,2;0,1,${scale}])[1,1]`);
+      expect(cloneSpy, `${numericType} expected retry on coupled rank-3`).toHaveBeenCalledTimes(1);
+    },
+  );
+});
+
+describe('pinv balanced-scale rank floor (full-rank preservation & skewed projectors)', () => {
+  it('preserves cross-scaled and near-singular full-rank matrices without collapsing rank', () => {
+    // Cross-scaled 2×2 BigNumber: det = 1e-35, exact inverse = [1e5 + 1e-30, -1e35; -1e35, 1e65] (29+ digits).
+    const bn2 = '[1e30, 1; 1, 1e-30 + 1e-65]';
+    expect(Number(evaluate(`abs(pinv(${bn2})[1, 1] / 1e5 - 1)`, 'BigNumber').result)).toBeLessThan(
+      1e-28,
+    );
+    expect(
+      Number(evaluate(`abs(pinv(${bn2})[1, 2] / (-1e35) - 1)`, 'BigNumber').result),
+    ).toBeLessThan(1e-28);
+    expect(Number(evaluate(`abs(pinv(${bn2})[2, 2] / 1e65 - 1)`, 'BigNumber').result)).toBeLessThan(
+      1e-28,
+    );
+
+    // Cross-scaled 3×3 BigNumber: det = -1e-30 + 1e-35 - 1e-65, A^-1[3,3] = 1e-35 / det ≈ -1/99999.
+    const bn3 = '[1e30, 1, 1; 1, 1e-30 + 1e-65, 0; 1, 0, 1]';
+    expect(
+      Number(evaluate(`abs(pinv(${bn3})[3, 3] / (-1 / 99999) - 1)`, 'BigNumber').result),
+    ).toBeLessThan(1e-28);
+    expect(
+      Number(evaluate(`abs(pinv(${bn3})[1, 1] / (-100000 / 99999) - 1)`, 'BigNumber').result),
+    ).toBeLessThan(1e-28);
+    expect(
+      Number(
+        evaluate(`abs(pinv(${bn3})[2, 2] / (-1e60 * 100000 / 99999) - 1)`, 'BigNumber').result,
+      ),
+    ).toBeLessThan(1e-28);
+
+    // Cross-scaled 2×2 number: det = 1e-10, inverse = [1e4, -1e10; -1e10, 1e16] (6+ digits).
+    const num2 = '[1e6, 1; 1, 1e-6 + 1e-16]';
+    expect(Number(evaluate(`abs(pinv(${num2})[1, 1] / 1e4 - 1)`, 'number').result)).toBeLessThan(
+      1e-5,
+    );
+    expect(
+      Number(evaluate(`abs(pinv(${num2})[1, 2] / (-1e10) - 1)`, 'number').result),
+    ).toBeLessThan(1e-5);
+    expect(Number(evaluate(`abs(pinv(${num2})[2, 2] / 1e16 - 1)`, 'number').result)).toBeLessThan(
+      1e-5,
+    );
+
+    // Balanced row/col maxes with small local Schur scale: inverse has [2,2]=4e10, [2,3]=-2e10, [3,3]=1e10 (6+ digits).
+    const num3 = '[1e8, 1e8, 2e8; 1e8, 1, 2; 2e8, 2, 4 + 1e-10]';
+    expect(Number(evaluate(`abs(pinv(${num3})[3, 3] / 1e10 - 1)`, 'number').result)).toBeLessThan(
+      1e-5,
+    );
+    expect(
+      Number(evaluate(`abs(pinv(${num3})[2, 3] / (-2e10) - 1)`, 'number').result),
+    ).toBeLessThan(1e-5);
+    expect(Number(evaluate(`abs(pinv(${num3})[2, 2] / 4e10 - 1)`, 'number').result)).toBeLessThan(
+      1e-5,
+    );
+
+    // Near-singular 2×2 matrices with perturbations 2e-15..7e-15 stay full rank.
+    for (const eps of ['2e-15', '5e-15', '7e-15'] as const) {
+      const mat = `[1, 1; 1, 1 + ${eps}]`;
+      const exactDiag = `1 / ((1 + ${eps}) - 1)`;
+      expect(
+        Number(evaluate(`abs(pinv(${mat})[2, 2] / (${exactDiag}) - 1)`, 'number').result),
+      ).toBeLessThan(1e-12);
+      assertPenroseAxioms(mat, 'number', 1e-12);
+    }
+
+    // Unbalanced row/col full-rank matrices stay full rank.
+    assertPinvClose(
+      '[5e6, 1; 5e6 + 0.01, 1; 5e6 + 0.02, 1]',
+      '[-50, 0, 50; 250000000 + 5/6, 1/3, -250000000 - 1/6]',
+      'number',
+      1e-7,
+    );
+    expect(
+      Number(evaluate('abs(pinv([1e5, 1e5 + 1e-6; 1, 1])[1, 1] / (-1e6) - 1)', 'number').result),
+    ).toBeLessThan(1e-4);
+    expect(
+      Number(evaluate('abs(pinv([1e5, 1e5 + 1e-6; 1, 1])[2, 2] / (-1e11) - 1)', 'number').result),
+    ).toBeLessThan(1e-4);
+  });
+
+  it('keeps skewed real, Complex, 3×3, and BigNumber projectors rank-deficient', () => {
+    // 2×2 real skewed projectors (k = 150, 1000)
+    const p150 = 'identity(2) - [150; 1] * [[150, 1]] / 22501';
+    assertPinvClose(p150, p150, 'number', 1e-12);
+    assertPenroseAxioms(p150, 'number', 1e-12);
+
+    const p1000 = 'identity(2) - [1000; 1] * [[1000, 1]] / 1000001';
+    assertPinvClose(p1000, p1000, 'number', 1e-12);
+    assertPenroseAxioms(p1000, 'number', 1e-12);
+
+    // Zero-padded, Array, Sparse, and Fraction-mode fallback forms of skewed projector
+    assertPinvClose(
+      'concat(identity(2) - [1000; 1] * [[1000, 1]] / 1000001, zeros(1, 2), 1)',
+      'concat(identity(2) - [1000; 1] * [[1000, 1]] / 1000001, zeros(2, 1), 2)',
+      'number',
+      1e-12,
+    );
+    assertPinvClose(`(${p1000}).toArray()`, p1000, 'number', 1e-12);
+    assertPinvClose(`sparse(${p1000})`, p1000, 'number', 1e-12);
+    expect(
+      evaluate(
+        'round(pinv(number(identity(2)) - number([1000; 1]) * number([[1000, 1]]) / number(1000001)) * number(1000001))',
+        'Fraction',
+      ).result,
+    ).toBe('[[1, -1000], [-1000, 1000000]]');
+
+    // 2×2 Complex skewed projector
+    const pCpx = 'identity(2) - [1+i; 1000] * [[1-i, 1000]] / 1000002';
+    assertPinvClose(pCpx, pCpx, 'number', 1e-12);
+    assertPenroseAxioms(pCpx, 'number', 1e-12);
+
+    // 3×3 real skewed projector
+    const p3 = 'identity(3) - [1; 1000; 1000000] * [[1, 1000, 1000000]] / 1000001000001';
+    assertPinvClose(p3, p3, 'number', 1e-12);
+    assertPenroseAxioms(p3, 'number', 1e-12);
+
+    // 2×2 BigNumber skewed projectors (powers of 10 and non-terminating denominators)
+    for (const k of ['1e10', '1e10 + 7', '1e15', '1e15 + 7'] as const) {
+      const pBig = `identity(2) - [${k}; 1] * [[${k}, 1]] / ((${k})^2 + 1)`;
+      assertPinvClose(pBig, pBig, 'BigNumber', 1e-60);
+      assertPenroseAxioms(pBig, 'BigNumber', 1e-60);
+    }
+    const pBigFrac =
+      'bignumber(identity(2)) - bignumber([1000000000000007; 1]) * bignumber([[1000000000000007, 1]]) / bignumber("1000000000000014000000000000050")';
+    expect(
+      Number(evaluate(`max(abs(pinv(${pBigFrac}) - (${pBigFrac})))`, 'Fraction').result),
+    ).toBeLessThan(1e-60);
   });
 });

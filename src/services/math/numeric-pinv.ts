@@ -444,13 +444,19 @@ function pinv1D(
   );
 }
 
-/** Scaled 1D pseudoinverse `v⁺ = vᴴ / (vᴴ v)` without overflow or underflow. */
-function pinv1DField<T, R>(vec: readonly T[], ops: FieldOps<T, R>): T[] {
-  let maxAbs = ops.realZero;
+/** Maximum element magnitude in `vec`. */
+function maxAbsIn<T, R>(vec: readonly T[], ops: FieldOps<T, R>): R {
+  let max = ops.realZero;
   for (const v of vec) {
     const a = ops.abs(v);
-    if (ops.gtReal(a, maxAbs)) maxAbs = a;
+    if (ops.gtReal(a, max)) max = a;
   }
+  return max;
+}
+
+/** Scaled 1D pseudoinverse `v⁺ = vᴴ / (vᴴ v)` without overflow or underflow. */
+function pinv1DField<T, R>(vec: readonly T[], ops: FieldOps<T, R>): T[] {
+  const maxAbs = maxAbsIn(vec, ops);
   if (ops.isZeroReal(maxAbs)) return vec.map(() => ops.zero);
   const scale = ops.powerScale(maxAbs);
   const scaled = vec.map((v) => ops.divReal(v, scale));
@@ -492,24 +498,28 @@ function pinv2D(
        * column gives the real and imaginary parts of A⁺. Fraction mode must
        * keep checking every intermediate through the instance's Complex ops.
        */
+      const eRows = entries.length;
+      const eCols = (entries[0] as Complex[]).length;
       const block = entries.map((row) => [...row.map((z) => z.re), ...row.map((z) => -z.im)]);
       for (const row of entries) block.push([...row.map((z) => z.im), ...row.map((z) => z.re)]);
       // The block doubles both dimensions. Keep the original dimension × epsilon threshold.
       const inverse = extendedPinv(block, deps.BigNumber, span, Number.EPSILON / 2);
-      return Array.from({ length: cols }, (_, i) =>
+      return Array.from({ length: eCols }, (_, i) =>
         Array.from(
-          { length: rows },
+          { length: eRows },
           (_, j) =>
             new deps.Complex(
               (inverse[i] as number[])[j] as number,
-              (inverse[i + cols] as number[])[j] as number,
+              (inverse[i + eCols] as number[])[j] as number,
             ),
         ),
       );
     };
     const ops = complexOps(deps);
     if (deps.config.number === 'Fraction') return pinv2DField(mat, rows, cols, ops);
-    return needsWiderExponent(mat) ? extend(mat) : pinv2DField(mat, rows, cols, ops, extend);
+    return pinv2DBlocks(mat, rows, cols, ops, (block, br, bc) =>
+      needsWiderExponent(block) ? extend(block) : pinv2DField(block, br, bc, ops, extend),
+    );
   }
   if (info.firstBig) {
     const Decimal = info.firstBig.constructor as CloneableDecimal;
@@ -518,7 +528,9 @@ function pinv2D(
       const nanValue = new Decimal(Number.NaN);
       return Array.from({ length: cols }, () => new Array<unknown>(rows).fill(nanValue));
     }
-    return decimalPinv(mat, Decimal);
+    return pinv2DBlocks(mat, rows, cols, bigNumberOps(Decimal), (block) =>
+      decimalPinv(block, Decimal),
+    );
   }
   if (info.firstFraction) {
     const FractionType = info.firstFraction.constructor as FractionClass;
@@ -529,11 +541,13 @@ function pinv2D(
   if (mat.some((row) => row.some(isNonFinite))) {
     return Array.from({ length: cols }, () => new Array<unknown>(rows).fill(Number.NaN));
   }
-  return needsWiderExponent(mat)
-    ? extendedPinv(mat, deps.BigNumber)
-    : pinv2DField(mat, rows, cols, NUMBER_OPS, (entries, span) =>
-        extendedPinv(entries, deps.BigNumber, span),
-      );
+  return pinv2DBlocks(mat, rows, cols, NUMBER_OPS, (block, br, bc) =>
+    needsWiderExponent(block)
+      ? extendedPinv(block, deps.BigNumber)
+      : pinv2DField(block, br, bc, NUMBER_OPS, (entries, span) =>
+          extendedPinv(entries, deps.BigNumber, span),
+        ),
+  );
 }
 
 /** Leave room for pivot growth, reciprocals, and squared Householder multipliers. */
@@ -564,6 +578,12 @@ function extendedPinv(
   );
 }
 
+/** Maximum side length for `O(m²)` rank-2 Cauchy–Binet below the 632-digit retry cap. */
+const CAUCHY_BINET_SMALL_SIDE = 64;
+
+/** Maximum decimal exponent span covered by `decimalPinv`'s precision retry cap. */
+const MAX_RETRY_SPAN = 632;
+
 /**
  * The dot product that recovers a small cofactor can lose an entire input
  * exponent span. Reserve that many digits plus guard digits for QR, with a
@@ -581,10 +601,17 @@ function decimalPinv(
   const ops = bigNumberOps(Decimal, epsilon);
   const refine = (entries: BigNumber[][], span: number) => {
     checkEvaluationDeadline();
-    const extra = Math.min(span, 632) + 12;
+    const eRows = entries.length;
+    const eCols = (entries[0] as BigNumber[]).length;
+    const extra = Math.min(span, MAX_RETRY_SPAN) + 12;
     const Wide = Decimal.clone({ precision: Decimal.precision + extra });
     const wide = entries.map((row) => row.map((v) => new Wide(v.toString())));
-    const inverse = pinv2DField(wide, rows, cols, bigNumberOps(Wide, new Wide(ops.eps.toString())));
+    const inverse = pinv2DField(
+      wide,
+      eRows,
+      eCols,
+      bigNumberOps(Wide, new Wide(ops.eps.toString())),
+    );
     return inverse.map((row) =>
       row.map((v) => new Decimal(v.toSignificantDigits(Decimal.precision).toString())),
     );
@@ -592,6 +619,108 @@ function decimalPinv(
   return retrySpan === undefined
     ? pinv2DField(mat, rows, cols, ops, refine)
     : refine(mat, retrySpan);
+}
+
+/**
+ * Strip exact zero rows and columns and split a 2D matrix into bipartite
+ * connected components of its nonzero pattern (`A⁺ = ⊕ B_c⁺`). Each block
+ * solves independently; `1×1`, `1×k`, and `k×1` blocks take direct scaled
+ * formulas without triggering elimination or precision retries.
+ */
+function pinv2DBlocks<T, R>(
+  mat: T[][],
+  rows: number,
+  cols: number,
+  ops: FieldOps<T, R>,
+  solve: (block: T[][], blockRows: number, blockCols: number) => T[][],
+): T[][] {
+  const visitedRow = new Uint8Array(rows);
+  const visitedCol = new Uint8Array(cols);
+  const components: { compCols: number[]; compRows: number[] }[] = [];
+
+  for (let startRow = 0; startRow < rows; startRow++) {
+    if (visitedRow[startRow] === 1) continue;
+    checkEvaluationDeadline();
+    visitedRow[startRow] = 1;
+    const compRows = [startRow];
+    const compCols: number[] = [];
+    let rHead = 0;
+    let cHead = 0;
+    while (rHead < compRows.length || cHead < compCols.length) {
+      while (rHead < compRows.length) {
+        if (rHead > 0) checkEvaluationDeadline();
+        const row = mat[compRows[rHead++] as number] as T[];
+        for (let c = 0; c < cols; c++) {
+          if (visitedCol[c] === 0 && !ops.isZeroReal(ops.abs(row[c] as T))) {
+            visitedCol[c] = 1;
+            compCols.push(c);
+          }
+        }
+      }
+      while (cHead < compCols.length) {
+        const c = compCols[cHead++] as number;
+        for (let r = 0; r < rows; r++) {
+          if (visitedRow[r] === 0 && !ops.isZeroReal(ops.abs((mat[r] as T[])[c] as T))) {
+            visitedRow[r] = 1;
+            compRows.push(r);
+          }
+        }
+      }
+    }
+    if (compCols.length > 0) components.push({ compRows, compCols });
+  }
+
+  if (components.length === 0) {
+    return Array.from({ length: cols }, () => new Array<T>(rows).fill(ops.zero));
+  }
+  const first = components[0] as { compCols: number[]; compRows: number[] };
+  if (components.length === 1 && first.compRows.length === rows && first.compCols.length === cols) {
+    return solveBlock(mat, rows, cols, ops, solve);
+  }
+
+  const result = Array.from({ length: cols }, () => new Array<T>(rows).fill(ops.zero));
+  for (const { compRows, compCols } of components) {
+    checkEvaluationDeadline();
+    compRows.sort((x, y) => x - y);
+    compCols.sort((x, y) => x - y);
+    const br = compRows.length;
+    const bc = compCols.length;
+    const sub = compRows.map((r) => compCols.map((c) => (mat[r] as T[])[c] as T));
+    const subInv = solveBlock(sub, br, bc, ops, solve);
+    for (let j = 0; j < bc; j++) {
+      const dst = result[compCols[j] as number] as T[];
+      const src = subInv[j] as T[];
+      for (let i = 0; i < br; i++) {
+        dst[compRows[i] as number] = src[i] as T;
+      }
+    }
+  }
+  return result;
+}
+
+/** Direct formulas for trivial `1×1`, `1×k`, and `k×1` blocks; delegates larger blocks. */
+function solveBlock<T, R>(
+  block: T[][],
+  rows: number,
+  cols: number,
+  ops: FieldOps<T, R>,
+  solve: (block: T[][], blockRows: number, blockCols: number) => T[][],
+): T[][] {
+  if (rows === 1 && cols === 1) {
+    const entry = (block[0] as T[])[0] as T;
+    const scale = ops.powerScale(ops.abs(entry));
+    const scaled = ops.divReal(entry, scale);
+    return [[ops.normalizeOutput(ops.divReal(ops.div(ops.one, scaled), scale))]];
+  }
+  if (rows === 1) {
+    const inv = pinv1DField(block[0] as T[], ops);
+    return inv.map((v) => [v]);
+  }
+  if (cols === 1) {
+    const col = block.map((row) => row[0] as T);
+    return [pinv1DField(col, ops)];
+  }
+  return solve(block, rows, cols);
 }
 
 /**
@@ -611,12 +740,39 @@ function pinv2DField<T, R>(
   const rowOrder = Array.from({ length: rows }, (_, i) => i);
   const colOrder = Array.from({ length: cols }, (_, j) => j);
   const tolerance = ops.mulRealReal(ops.fromIntReal(Math.max(rows, cols)), ops.eps);
+  const sqrtEps = ops.sqrtReal(ops.eps);
+  const quarticRootEps = ops.sqrtReal(sqrtEps);
+  const rowColGate = ops.mulRealReal(ops.fromIntReal(4), quarticRootEps);
+  const localScaleGate = ops.mulRealReal(ops.fromIntReal(16), sqrtEps);
   const magnitude = a.map((row) => row.map(ops.abs));
+  const touched = Array.from({ length: rows }, () => new Array<boolean>(cols).fill(false));
+  let globalMax = ops.realZero;
+  let minRowMax = ops.realZero;
+  for (let i = 0; i < rows; i++) {
+    let m = ops.realZero;
+    for (const v of magnitude[i] as R[]) if (ops.gtReal(v, m)) m = v;
+    if (ops.gtReal(m, globalMax)) globalMax = m;
+    if (i === 0 || ops.gtReal(minRowMax, m)) minRowMax = m;
+  }
+  let minColMax = ops.realZero;
+  for (let j = 0; j < cols; j++) {
+    let m = ops.realZero;
+    for (let i = 0; i < rows; i++) {
+      const v = (magnitude[i] as R[])[j] as R;
+      if (ops.gtReal(v, m)) m = v;
+    }
+    if (j === 0 || ops.gtReal(minColMax, m)) minColMax = m;
+  }
+  const balancedScale =
+    !ops.isZeroReal(globalMax) &&
+    !ops.gtReal(ops.mulRealReal(globalMax, rowColGate), minRowMax) &&
+    !ops.gtReal(ops.mulRealReal(globalMax, rowColGate), minColMax);
   const pivots: T[] = [];
-  let retry: (() => T[][]) | undefined;
+  let retry: { original: T[][]; run: () => T[][]; span: number } | undefined;
   const cancellationRatio = ops.fromIntReal(1000);
+  let maxRank = Math.min(rows, cols);
 
-  for (let k = 0; k < Math.min(rows, cols); k++) {
+  for (let k = 0; k < maxRank; k++) {
     checkEvaluationDeadline();
     let best = ops.realZero;
     let smallest = ops.realZero;
@@ -625,12 +781,27 @@ function pinv2DField<T, R>(
     for (let i = k; i < rows; i++) {
       const row = a[i] as T[];
       const scales = magnitude[i] as R[];
+      const touchedRow = touched[i] as boolean[];
       for (let j = k; j < cols; j++) {
         const size = ops.abs(row[j] as T);
+        const localScale = scales[j] as R;
         /** Compare each residual with its own cancellation scale
-         * |Aᵢⱼ| + Σ |Lᵢₖ Dₖ Uₖⱼ|. A discarded residual must also leave
-         * the pivot row/column before division by a much smaller pivot. */
-        if (ops.lteReal(size, ops.mulRealReal(scales[j] as R, tolerance))) {
+         * |Aᵢⱼ| + Σ |Lᵢₖ Dₖ Uₖⱼ|. When elimination actually cancelled digits
+         * (`size <= √ε · localScale`) on a balanced-scale block whose local
+         * scale is within `16·√ε` of `globalMax`, also apply the global
+         * additive-noise floor so skewed projectors and dependent decimals
+         * collapse without erasing cross-scaled full-rank blocks. */
+        let isZeroResidual = ops.lteReal(size, ops.mulRealReal(localScale, tolerance));
+        if (
+          !isZeroResidual &&
+          touchedRow[j] &&
+          balancedScale &&
+          ops.lteReal(size, ops.mulRealReal(localScale, sqrtEps)) &&
+          !ops.gtReal(ops.mulRealReal(globalMax, localScaleGate), localScale)
+        ) {
+          isZeroResidual = ops.lteReal(size, ops.mulRealReal(globalMax, tolerance));
+        }
+        if (isZeroResidual) {
           row[j] = ops.zero;
         } else {
           if (k === 0 && (ops.isZeroReal(smallest) || ops.gtReal(smallest, size))) smallest = size;
@@ -651,14 +822,29 @@ function pinv2DField<T, R>(
       const diagonal = ops.mul(a00, a11);
       const cross = ops.mul(a01, a10);
       const determinant = ops.sub(diagonal, cross);
-      const bound = ops.mulRealReal(tolerance, ops.addReal(ops.abs(diagonal), ops.abs(cross)));
-      if (ops.gtReal(ops.abs(determinant), bound)) {
+      const detAbs = ops.abs(determinant);
+      const localDetScale = ops.addReal(ops.abs(diagonal), ops.abs(cross));
+      let isSingular = ops.lteReal(detAbs, ops.mulRealReal(tolerance, localDetScale));
+      if (
+        !isSingular &&
+        balancedScale &&
+        ops.lteReal(detAbs, ops.mulRealReal(sqrtEps, localDetScale))
+      ) {
+        const mScale = ops.divRealReal(globalMax, scale);
+        const m2 = ops.mulRealReal(mScale, mScale);
+        if (!ops.gtReal(ops.mulRealReal(m2, localScaleGate), localDetScale)) {
+          isSingular = ops.lteReal(detAbs, ops.mulRealReal(tolerance, m2));
+        }
+      }
+      if (!isSingular) {
         const entry = (v: T) => ops.normalizeOutput(ops.divReal(ops.div(v, determinant), scale));
         return [
           [entry(a11), entry(ops.neg(a01))],
           [entry(ops.neg(a10)), entry(a00)],
         ];
       }
+      // Keep the 2×2 singularity decision binding so k = 1 cannot promote Schur rounding noise.
+      maxRank = 1;
     }
     // Three lost digits leave about twelve reliable decimal digits in binary64.
     if (k === 0 && refine && ops.gtReal(best, ops.mulRealReal(smallest, cancellationRatio))) {
@@ -667,15 +853,17 @@ function pinv2DField<T, R>(
       const span = exponent(best) - exponent(smallest);
       const original = a;
       a = a.map((row) => [...row]);
-      retry = () => refine(original, span);
+      retry = { original, run: () => refine(original, span), span };
     }
     swap(rowOrder, k, p);
     swap(a, k, p);
     swap(magnitude, k, p);
+    swap(touched, k, p);
     swap(colOrder, k, q);
     if (k !== q) {
       for (const row of a) swap(row, k, q);
       for (const row of magnitude) swap(row, k, q);
+      for (const row of touched) swap(row, k, q);
     }
 
     const top = a[k] as T[];
@@ -687,6 +875,7 @@ function pinv2DField<T, R>(
       checkEvaluationDeadline();
       const row = a[i] as T[];
       const scales = magnitude[i] as R[];
+      const touchedRow = touched[i] as boolean[];
       const left = row[k] as T;
       const leftSize = ops.abs(left);
       if (ops.isZeroReal(leftSize)) continue;
@@ -703,6 +892,7 @@ function pinv2DField<T, R>(
         const difference = ops.sub(ops.mul(row[j] as T, normalized), product);
         row[j] = ops.div(difference, normalized);
         scales[j] = ops.addReal(scales[j] as R, ops.divRealReal(ops.abs(product), pivotSize));
+        touchedRow[j] = true;
       }
       row[k] = ops.div(left, pivot);
     }
@@ -727,6 +917,17 @@ function pinv2DField<T, R>(
     const row = left[k] as T[];
     for (let i = 0; i < rows; i++) row[i] = ops.div(row[i] as T, pivots[k] as T);
   }
+  /**
+   * When L or Uᴴ goes through Householder QR, an exact zero entry in L⁺ or U⁺
+   * acquires O(ε · rowMax) noise that can drown a smaller term without
+   * triggering raw term-vs-sum cancellation. Track per-row QR scales
+   * separately from `largest` and retry only when QR noise consumes over half
+   * of working precision (`qrScale · √ε > |sum|`), avoiding spurious retries
+   * on well-scaled tall OLS matrices.
+   */
+  const maxRowLeft = retry && rank < rows ? left.map((row) => maxAbsIn(row, ops)) : undefined;
+  const maxColRight = retry && rank < cols ? rightH.map((row) => maxAbsIn(row, ops)) : undefined;
+
   // Reuse one row of U⁺ across all output columns.
   const right = new Array<T>(rank);
   for (let j = 0; j < cols; j++) {
@@ -736,17 +937,263 @@ function pinv2DField<T, R>(
     for (let i = 0; i < rows; i++) {
       let sum = ops.zero;
       let largest = ops.realZero;
+      let qrScale = ops.realZero;
       for (let k = 0; k < rank; k++) {
-        const term = ops.mul(right[k] as T, (left[k] as T[])[i] as T);
+        const rightEntry = right[k] as T;
+        const leftEntry = (left[k] as T[])[i] as T;
+        const term = ops.mul(rightEntry, leftEntry);
         sum = ops.add(sum, term);
         if (retry) {
           const size = ops.abs(term);
           if (ops.gtReal(size, largest)) largest = size;
+          if (!ops.isZeroReal(size)) {
+            if (maxRowLeft) {
+              const leftScale = ops.mulRealReal(ops.abs(rightEntry), maxRowLeft[k] as R);
+              if (ops.gtReal(leftScale, qrScale)) qrScale = leftScale;
+            }
+            if (maxColRight) {
+              const rightScale = ops.mulRealReal(maxColRight[k] as R, ops.abs(leftEntry));
+              if (ops.gtReal(rightScale, qrScale)) qrScale = rightScale;
+            }
+          }
         }
       }
-      if (retry && ops.gtReal(largest, ops.mulRealReal(ops.abs(sum), cancellationRatio)))
-        return retry();
+      if (
+        retry &&
+        (ops.gtReal(largest, ops.mulRealReal(ops.abs(sum), cancellationRatio)) ||
+          ops.gtReal(ops.mulRealReal(qrScale, sqrtEps), ops.abs(sum)))
+      ) {
+        if (
+          rank === 2 &&
+          (rows > 2 || cols > 2) &&
+          (Math.max(rows, cols) <= CAUCHY_BINET_SMALL_SIDE || retry.span > MAX_RETRY_SPAN)
+        ) {
+          const direct = pinvRank2Field(
+            retry.original,
+            rows,
+            cols,
+            [rowOrder[0] as number, rowOrder[1] as number],
+            [colOrder[0] as number, colOrder[1] as number],
+            ops,
+            cancellationRatio,
+          );
+          if (direct) return direct;
+        }
+        return retry.run();
+      }
       row[rowOrder[i] as number] = ops.normalizeOutput(sum);
+    }
+  }
+  return result;
+}
+
+/** Conjugate transpose of a `rows × cols` matrix. */
+function conjugateTranspose<T, R>(
+  mat: readonly (readonly T[])[],
+  rows: number,
+  cols: number,
+  ops: FieldOps<T, R>,
+): T[][] {
+  return Array.from({ length: cols }, (_, j) =>
+    Array.from({ length: rows }, (_, i) => ops.conj((mat[i] as readonly T[])[j] as T)),
+  );
+}
+
+/**
+ * Column-scaled Cauchy–Binet pseudoinverse for a full-column-rank `m × 2` matrix
+ * (`m >= 2`). Scaling each column by an exact radix power preserves `A⁺ = S⁻¹ Ã⁺`,
+ * and summing pairwise 2×2 determinants `d_ij = a_i b_j − a_j b_i` avoids forming
+ * cancelling `O(S³)` terms. Returns `null` if internal cancellation exceeds
+ * `cancellationRatio` so the caller can fall back to higher-precision retry.
+ */
+function pinvMby2Field<T, R>(
+  mat: readonly (readonly T[])[],
+  pivotRows: readonly [number, number],
+  ops: FieldOps<T, R>,
+  cancellationRatio: R,
+): T[][] | null {
+  const m = mat.length;
+  let maxA = ops.realZero;
+  let maxB = ops.realZero;
+  for (let i = 0; i < m; i++) {
+    const row = mat[i] as readonly T[];
+    const aa = ops.abs(row[0] as T);
+    const ab = ops.abs(row[1] as T);
+    if (ops.gtReal(aa, maxA)) maxA = aa;
+    if (ops.gtReal(ab, maxB)) maxB = ab;
+  }
+  if (ops.isZeroReal(maxA) || ops.isZeroReal(maxB)) return null;
+  const sA = ops.powerScale(maxA);
+  const sB = ops.powerScale(maxB);
+  const a = new Array<T>(m);
+  const b = new Array<T>(m);
+  const absA = new Array<R>(m);
+  const absB = new Array<R>(m);
+  for (let i = 0; i < m; i++) {
+    const row = mat[i] as readonly T[];
+    const ai = ops.divReal(row[0] as T, sA);
+    const bi = ops.divReal(row[1] as T, sB);
+    a[i] = ai;
+    b[i] = bi;
+    absA[i] = ops.abs(ai);
+    absB[i] = ops.abs(bi);
+  }
+  const [p0, p1] = pivotRows;
+  const dPivot = ops.sub(ops.mul(a[p0] as T, b[p1] as T), ops.mul(a[p1] as T, b[p0] as T));
+  const dPivotAbs = ops.abs(dPivot);
+  if (ops.isZeroReal(dPivotAbs)) return null;
+  const dScale = ops.powerScale(dPivotAbs);
+
+  let denom = ops.realZero;
+  let denomScale = ops.realZero;
+  const row0 = new Array<T>(m).fill(ops.zero);
+  const row1 = new Array<T>(m).fill(ops.zero);
+  const scale0 = new Array<R>(m).fill(ops.realZero);
+  const scale1 = new Array<R>(m).fill(ops.realZero);
+
+  for (let i = 0; i < m; i++) {
+    checkEvaluationDeadline();
+    const ai = a[i] as T;
+    const bi = b[i] as T;
+    const aAbsI = absA[i] as R;
+    const bAbsI = absB[i] as R;
+    for (let j = i + 1; j < m; j++) {
+      const aj = a[j] as T;
+      const bj = b[j] as T;
+      const p1Term = ops.mul(ai, bj);
+      const p2Term = ops.mul(aj, bi);
+      const d = ops.sub(p1Term, p2Term);
+      const dAbs = ops.abs(d);
+      if (ops.isZeroReal(dAbs)) continue;
+
+      const dScaled = ops.divReal(d, dScale);
+      const dScaledAbs = ops.abs(dScaled);
+      const dMagScaled = ops.divRealReal(ops.addReal(ops.abs(p1Term), ops.abs(p2Term)), dScale);
+
+      denom = ops.addReal(denom, ops.absSq(dScaled));
+      denomScale = ops.addReal(denomScale, ops.mulRealReal(dScaledAbs, dMagScaled));
+
+      const dc = ops.conj(dScaled);
+      const bAbsJ = absB[j] as R;
+      const aAbsJ = absA[j] as R;
+
+      row0[i] = ops.add(row0[i] as T, ops.mul(dc, bj));
+      row0[j] = ops.sub(row0[j] as T, ops.mul(dc, bi));
+      row1[i] = ops.sub(row1[i] as T, ops.mul(dc, aj));
+      row1[j] = ops.add(row1[j] as T, ops.mul(dc, ai));
+
+      const s0i = ops.mulRealReal(dMagScaled, bAbsJ);
+      if (ops.gtReal(s0i, scale0[i] as R)) scale0[i] = s0i;
+      const s0j = ops.mulRealReal(dMagScaled, bAbsI);
+      if (ops.gtReal(s0j, scale0[j] as R)) scale0[j] = s0j;
+      const s1i = ops.mulRealReal(dMagScaled, aAbsJ);
+      if (ops.gtReal(s1i, scale1[i] as R)) scale1[i] = s1i;
+      const s1j = ops.mulRealReal(dMagScaled, aAbsI);
+      if (ops.gtReal(s1j, scale1[j] as R)) scale1[j] = s1j;
+    }
+  }
+
+  if (ops.isZeroReal(denom)) return null;
+  if (ops.gtReal(denomScale, ops.mulRealReal(denom, cancellationRatio))) return null;
+  for (let i = 0; i < m; i++) {
+    if (ops.gtReal(scale0[i] as R, ops.mulRealReal(ops.abs(row0[i] as T), cancellationRatio))) {
+      return null;
+    }
+    if (ops.gtReal(scale1[i] as R, ops.mulRealReal(ops.abs(row1[i] as T), cancellationRatio))) {
+      return null;
+    }
+  }
+
+  const out0 = new Array<T>(m);
+  const out1 = new Array<T>(m);
+  for (let i = 0; i < m; i++) {
+    out0[i] = ops.normalizeOutput(
+      ops.divReal(ops.divReal(ops.divReal(row0[i] as T, denom), dScale), sA),
+    );
+    out1[i] = ops.normalizeOutput(
+      ops.divReal(ops.divReal(ops.divReal(row1[i] as T, denom), dScale), sB),
+    );
+  }
+  return [out0, out1];
+}
+
+/**
+ * Direct rank-2 pseudoinverse via column-scaled Cauchy–Binet (`m × 2` / `2 × n`)
+ * and rank-2 skeleton reconstruction (`A⁺ = R⁺ A_{I,J} C⁺` for `m > 2 && n > 2`).
+ * Returns `null` when internal cancellation exceeds `cancellationRatio`.
+ */
+function pinvRank2Field<T, R>(
+  original: readonly (readonly T[])[],
+  rows: number,
+  cols: number,
+  pivotRows: readonly [number, number],
+  pivotCols: readonly [number, number],
+  ops: FieldOps<T, R>,
+  cancellationRatio: R,
+): T[][] | null {
+  if (cols === 2) {
+    return pinvMby2Field(original, pivotRows, ops, cancellationRatio);
+  }
+  if (rows === 2) {
+    const ah = conjugateTranspose(original, rows, cols, ops);
+    const ahPinv = pinvMby2Field(ah, pivotCols, ops, cancellationRatio);
+    return ahPinv ? conjugateTranspose(ahPinv, 2, cols, ops) : null;
+  }
+  const [i0, i1] = pivotRows;
+  const [j0, j1] = pivotCols;
+  const cMat = original.map((row) => [row[j0] as T, row[j1] as T]);
+  const cPinv = pinvMby2Field(cMat, pivotRows, ops, cancellationRatio);
+  if (!cPinv) return null;
+
+  const rMat = [original[i0] as readonly T[], original[i1] as readonly T[]];
+  const rh = conjugateTranspose(rMat, 2, cols, ops);
+  const rhPinv = pinvMby2Field(rh, pivotCols, ops, cancellationRatio);
+  if (!rhPinv) return null;
+
+  // A⁺ = R⁺ · A_{I,J} · C⁺; R⁺ = (Rᴴ⁺)ᴴ so row j of R⁺ is conj(col j of rhPinv).
+  const a00 = (original[i0] as readonly T[])[j0] as T;
+  const a01 = (original[i0] as readonly T[])[j1] as T;
+  const a10 = (original[i1] as readonly T[])[j0] as T;
+  const a11 = (original[i1] as readonly T[])[j1] as T;
+  const rh0 = rhPinv[0] as T[];
+  const rh1 = rhPinv[1] as T[];
+  const c0 = cPinv[0] as T[];
+  const c1 = cPinv[1] as T[];
+  const result = Array.from({ length: cols }, () => new Array<T>(rows));
+  for (let j = 0; j < cols; j++) {
+    checkEvaluationDeadline();
+    const r0 = ops.conj(rh0[j] as T);
+    const r1 = ops.conj(rh1[j] as T);
+    const t00 = ops.mul(r0, a00);
+    const t10 = ops.mul(r1, a10);
+    const mj0 = ops.add(t00, t10);
+    const aT00 = ops.abs(t00);
+    const aT10 = ops.abs(t10);
+    const ms0 = ops.gtReal(aT00, aT10) ? aT00 : aT10;
+
+    const t01 = ops.mul(r0, a01);
+    const t11 = ops.mul(r1, a11);
+    const mj1 = ops.add(t01, t11);
+    const aT01 = ops.abs(t01);
+    const aT11 = ops.abs(t11);
+    const ms1 = ops.gtReal(aT01, aT11) ? aT01 : aT11;
+
+    const outRow = result[j] as T[];
+    for (let i = 0; i < rows; i++) {
+      const ci0 = c0[i] as T;
+      const ci1 = c1[i] as T;
+      const p0 = ops.mul(mj0, ci0);
+      const p1 = ops.mul(mj1, ci1);
+      const sum = ops.add(p0, p1);
+      const s0 = ops.mulRealReal(ms0, ops.abs(ci0));
+      const s1 = ops.mulRealReal(ms1, ops.abs(ci1));
+      const p0Abs = ops.abs(p0);
+      const p1Abs = ops.abs(p1);
+      let largest = ops.gtReal(p0Abs, p1Abs) ? p0Abs : p1Abs;
+      if (ops.gtReal(s0, largest)) largest = s0;
+      if (ops.gtReal(s1, largest)) largest = s1;
+      if (ops.gtReal(largest, ops.mulRealReal(ops.abs(sum), cancellationRatio))) return null;
+      outRow[i] = ops.normalizeOutput(sum);
     }
   }
   return result;

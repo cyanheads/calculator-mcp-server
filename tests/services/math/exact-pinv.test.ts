@@ -153,6 +153,39 @@ describe('pinv under Fraction', () => {
     expect(evaluate('round(pinv(number(1e-50)) / number(1e50))').result).toBe('1');
   });
 
+  it('keeps rank-deficient projectors accurate under Fraction-mode numeric fallbacks (#84)', () => {
+    expect(
+      Number(
+        evaluate(
+          'max(abs(pinv(bignumber(identity(2)) - bignumber([1;13])*bignumber([[1,13]])/bignumber(170)) - bignumber([169/170, -13/170; -13/170, 1/170])))',
+        ).result,
+      ),
+    ).toBeLessThan(1e-60);
+    expect(
+      evaluate(
+        'round(pinv(number(identity(2)) - number([9;2])*number([[9,2]])/number(85)) * number(85))',
+      ).result,
+    ).toBe('[[4, -18], [-18, 81]]');
+  });
+
+  it('preserves small BigNumber coefficients at extreme exponents in Fraction fallback (#81)', () => {
+    for (const [shape, row, col] of [
+      ['[1e1000,1e1000;1e1000,1;0,0]', 1, 1],
+      ['[0,0;1e1000,1e1000;1e1000,1]', 1, 2],
+      ['[1e1000,1e1000,0;1e1000,1,0]', 1, 1],
+      ['[1e1000,1e1000,0;1e1000,1,0;0,0,1]', 1, 1],
+      ['[1e1000,1e1000;1e1000,1;1e1000,1]', 1, 1],
+      ['[1e1000,1e1000;1e1000,1;2e1000,2]', 1, 1],
+    ] as const) {
+      expect(evaluate(`pinv(bignumber(${shape}))[${row},${col}]`).result).toBe('-1e-2000');
+    }
+    expect(
+      evaluate(
+        'pinv([bignumber("1e10000"),bignumber("1e10000");bignumber("1e10000"),bignumber(1);bignumber(0),bignumber(0)])[1,1]',
+      ).result,
+    ).toBe('-1e-20000');
+  });
+
   it('returns the exact pseudoinverse of a singular matrix on both surfaces', async () => {
     const response = await runToolContract(calculateTool, {
       expression: 'pinv([1, 1; 1, 1])',
