@@ -28,6 +28,7 @@
 
 import {
   type FactoryFunction,
+  type Fraction,
   factory,
   isBigNumber,
   isComplex,
@@ -424,6 +425,11 @@ export function matrixDispatch(deps: Dependencies): Dependencies {
   return { ...deps, typed: dispatch };
 }
 
+const withMatrixDispatch =
+  (adjust: Adjustment): Adjustment =>
+  (deps) =>
+    matrixDispatch(adjust(deps));
+
 /**
  * Factory dependencies replaced for a guarded function's own math.js factory and
  * its transform's: range steps with a counting `add`.
@@ -433,6 +439,26 @@ const GUARDED_DEPENDENCIES: Record<string, Adjustment> = {
   dot: matrixDispatch,
   bitAnd: matrixDispatch,
   bitOr: matrixDispatch,
+  not: correctDispatch('not', (signatures) => ({
+    ...signatures,
+    Fraction: (x: Fraction) => x.n === 0n,
+  })),
+  xor: correctDispatch('xor', (signatures) => ({
+    ...signatures,
+    'Fraction, Fraction': (x: Fraction, y: Fraction) => (x.n !== 0n) !== (y.n !== 0n),
+  })),
+  and: withMatrixDispatch(
+    correctDispatch('and', (signatures) => ({
+      ...signatures,
+      'Fraction, Fraction': (x: Fraction, y: Fraction) => x.n !== 0n && y.n !== 0n,
+    })),
+  ),
+  or: withMatrixDispatch(
+    correctDispatch('or', (signatures) => ({
+      ...signatures,
+      'Fraction, Fraction': (x: Fraction, y: Fraction) => x.n !== 0n || y.n !== 0n,
+    })),
+  ),
   mod: correctDispatch('mod', exactModSignatures),
   // math.js registers erf as typed('name', …), so even errors inside arrays lose its name.
   erf: correctDispatch('name', (signatures) => signatures, 'erf'),
@@ -624,6 +650,7 @@ const NUMERIC_BROADCASTS = [
   'gcd',
   'lcm',
   'nthRoot',
+  'xor',
   'bitXor',
   'leftShift',
   'rightArithShift',
@@ -632,7 +659,6 @@ const NUMERIC_BROADCASTS = [
 const BROADCASTING_FUNCTIONS = [
   ...NUMERIC_BROADCASTS,
   'compareText',
-  'xor',
   'rightLogShift',
   'to',
 ] as const;
@@ -1087,17 +1113,27 @@ export function installSizeGuards(
   const numeric = new Map<string, Adjustment>();
   for (const name of NUMERIC_BROADCASTS) {
     const adjust = GUARDED_DEPENDENCIES[name];
-    numeric.set(name, adjust ? (deps) => matrixDispatch(adjust(deps)) : matrixDispatch);
+    numeric.set(name, adjust ? withMatrixDispatch(adjust) : matrixDispatch);
   }
   if (isFractionInstance) {
     for (const name of ORDERINGS) {
-      const adjust = exactOrdering(name);
-      numeric.set(name, (deps) => matrixDispatch(adjust(deps)));
+      numeric.set(name, withMatrixDispatch(exactOrdering(name)));
     }
   }
   functionFactories.push(wrappedFactory(factoryFor('dot'), (fn) => fn));
   // Rebuilt for its name alone (see GUARDED_DEPENDENCIES).
   functionFactories.push(wrappedFactory(factoryFor('erf'), (fn) => fn));
+  functionFactories.push(wrappedFactory(factoryFor('not'), (fn) => fn));
+  functionFactories.push(
+    wrappedFactory(factoryFor('and'), (fn) =>
+      guardFunction(typed, 'and', fn, broadcastGuard('and'), selectCollections),
+    ),
+  );
+  functionFactories.push(
+    wrappedFactory(factoryFor('or'), (fn) =>
+      guardFunction(typed, 'or', fn, broadcastGuard('or'), selectCollections),
+    ),
+  );
   for (const [name, guard] of Object.entries(SIZE_GUARDS)) {
     addGuard(name, guard, name === 'multiply' ? selectCollections : selectAll);
   }

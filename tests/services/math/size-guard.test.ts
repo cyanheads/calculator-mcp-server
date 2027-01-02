@@ -7,14 +7,18 @@
 
 import { McpError } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { all, create } from 'mathjs';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { getServerConfig } from '@/config/server-config.js';
 import { calculateTool } from '@/mcp-server/tools/definitions/calculate.tool.js';
 import { getMathService, initMathService, MathService } from '@/services/math/math-service.js';
 import {
+  beginEvaluation,
+  installSizeGuards,
   MAX_EVALUATION_ELEMENTS,
   MAX_MATRIX_ELEMENTS,
   MAX_STRING_LENGTH,
+  SizeLimitError,
 } from '@/services/math/size-guard.js';
 
 type NumericType = 'number' | 'BigNumber' | 'Fraction';
@@ -78,6 +82,10 @@ describe('oversized constructions are rejected before allocating', () => {
     ['transpose([range(1, 1e4)]) .* range(1, 1e4)', 'dotMultiply()'],
     ['transpose([range(1, 1e4)]) == range(1, 1e4)', 'equal()'],
     ['transpose([range(1, 1e4)]) and range(1, 1e4)', 'and()'],
+    ['zeros(2000, 1) xor zeros(1, 2000)', 'xor()'],
+    ['xor(zeros(2000, 1), zeros(1, 2000))', 'xor()'],
+    ['zeros(2000, 1) and zeros(1, 2000)', 'and()'],
+    ['zeros(2000, 1) or zeros(1, 2000)', 'or()'],
     ['transpose([range(1, 1e4)]) | range(1, 1e4)', 'bitOr()'],
     ['[1].resize([1e4, 1e4])', 'DenseMatrix.resize()'],
     ['sparse([1]).resize([1, 1e9])', 'SparseMatrix.resize()'],
@@ -100,6 +108,18 @@ describe('oversized constructions are rejected before allocating', () => {
     (numericType) => {
       const { error } = timedFailure('range(1, 5000000)', numericType);
       expect(error.data?.reason).toBe('result_too_large');
+      for (const [expression, fn] of [
+        ['zeros(2000, 1) xor zeros(1, 2000)', 'xor()'],
+        ['zeros(2000, 1) and zeros(1, 2000)', 'and()'],
+        ['zeros(2000, 1) or zeros(1, 2000)', 'or()'],
+      ] as const) {
+        const { error: broadcastError, cpuMs } = timedFailure(expression, numericType);
+        expect(broadcastError.data?.reason, `${numericType}: ${expression}`).toBe(
+          'result_too_large',
+        );
+        expect(broadcastError.message, `${numericType}: ${expression}`).toContain(fn);
+        expect(cpuMs).toBeLessThan(1500);
+      }
     },
   );
 
@@ -615,6 +635,70 @@ describe('guarded functions keep their math.js behavior', () => {
     expect(evaluate(root, 'Fraction').result).toBe('[9007199254740993/1]');
     expect(evaluate(`${x} % ${two}`, 'Fraction').result).toBe('[1/1]');
   });
+
+  it.each(['BigNumber', 'Fraction'] as const)(
+    'dispatches tagged logical operations by entry type in %s',
+    (numericType) => {
+      const dense = 'matrix([0;1],"dense","number")';
+      const sparse = 'matrix([0;2],"sparse","number")';
+      expect(evaluate(`xor(${dense}, ${sparse})`, numericType).result).toBe('[[false], [false]]');
+      expect(evaluate(`and(${dense}, matrix([0;2],"dense","number"))`, numericType).result).toBe(
+        '[[false], [true]]',
+      );
+      expect(evaluate(`or(${dense}, ${sparse})`, numericType).result).toBe('[[false], [true]]');
+      expect(evaluate(`not(${dense})`, numericType).result).toBe('[[true], [false]]');
+      expect(evaluate('0 and (1/0)', numericType).result).toBe('false');
+      expect(evaluate('1 or (1/0)', numericType).result).toBe('true');
+    },
+  );
+
+  it.each(['number', 'BigNumber', 'Fraction'] as const)(
+    'rebuilds base logical functions lazily with Fraction signatures and matrixDispatch in %s',
+    (number) => {
+      if (!all) throw new Error('math.js factories unavailable');
+      const math = create(all, { number });
+      installSizeGuards(math, math.import.bind(math), all as unknown as Record<string, unknown>);
+      const transform = (math as unknown as { expression: { transform: Record<string, unknown> } })
+        .expression.transform;
+      expect(typeof Object.getOwnPropertyDescriptor(transform, 'and')?.get).toBe('function');
+      expect(typeof Object.getOwnPropertyDescriptor(transform, 'or')?.get).toBe('function');
+      expect(typeof Object.getOwnPropertyDescriptor(math, 'and')?.get).toBe('function');
+      expect(typeof Object.getOwnPropertyDescriptor(math, 'or')?.get).toBe('function');
+      expect(typeof Object.getOwnPropertyDescriptor(math, 'xor')?.get).toBe('function');
+      expect(typeof Object.getOwnPropertyDescriptor(math, 'not')?.get).toBe('function');
+
+      beginEvaluation();
+      const zero = math.fraction(0);
+      const half = math.fraction(1, 2);
+      const dense = math.matrix([[zero], [half]], 'dense', 'number');
+      const sparse = math.matrix([[0], [2]], 'sparse', 'number');
+      const logical = math as unknown as {
+        and(x: unknown, y: unknown): unknown;
+        not(x: unknown): unknown;
+        or(x: unknown, y: unknown): unknown;
+        xor(x: unknown, y: unknown): unknown;
+      };
+      expect(logical.not(zero)).toBe(true);
+      expect(logical.not(half)).toBe(false);
+      expect(logical.xor(zero, half)).toBe(true);
+      expect(logical.and(zero, half)).toBe(false);
+      expect(logical.or(zero, half)).toBe(true);
+      expect((logical.xor(dense, sparse) as { valueOf(): unknown }).valueOf()).toEqual([
+        [false],
+        [false],
+      ]);
+      expect((logical.and(dense, sparse) as { valueOf(): unknown }).valueOf()).toEqual([
+        [0],
+        [true],
+      ]);
+      expect((logical.or(dense, sparse) as { valueOf(): unknown }).valueOf()).toEqual([
+        [false],
+        [true],
+      ]);
+      expect(() => logical.and(math.zeros(2000, 1), math.zeros(1, 2000))).toThrow(SizeLimitError);
+      expect(() => logical.or(math.zeros(2000, 1), math.zeros(1, 2000))).toThrow(SizeLimitError);
+    },
+  );
 
   it.each([
     ['range(1, 3)', '[1, 2, 3]'],
